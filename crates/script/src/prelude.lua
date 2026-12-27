@@ -425,12 +425,30 @@ function bots.set(key, value) native.set(key, value) end
 -- Sets a value only if it still is what it was, to agree on who does what. nil means unset.
 function bots.claim(key, value, was) return native.claim(key, value, was) end
 
--- Whole jobs are many, and most scripts use few or none, so they load when one is first asked for.
-setmetatable(bot, { __index = function(_, name)
-    setmetatable(bot, nil)
-    native.jobs()(native, { Regex = Regex, TICK = TICK, chat = chat, optionOf = optionOf, sent = sent, wait = wait, til = til })
-    return bot[name]
-end })
+-- Whole jobs are many, and most scripts use few or none, so they load when a name is first asked for.
+-- Every job takes a tick at least, so that a script which tries again and again does not hold up all bots.
+local later = { "jobs", "goods" }
+local passed = { Regex = Regex, TICK = TICK, chat = chat, optionOf = optionOf, sent = sent, wait = wait, til = til, holder = holder }
+local function took(since, ...)
+    if tick == since then wait() end
+    return ...
+end
+local function lazy(place)
+    setmetatable(place, { __index = function(_, name)
+        while #later > 0 do
+            local known = {}
+            for job in next, bot do known[job] = true end
+            native.library(table.remove(later, 1))(native, passed)
+            for key, job in next, bot do
+                if not known[key] then bot[key] = function(...) return took(tick, job(...)) end end
+            end
+            local found = rawget(place, name)
+            if found ~= nil then return found end
+        end
+    end })
+end
+lazy(bot)
+lazy(sdk)
 
 local program = main and spawn(main)
 local function run(task)

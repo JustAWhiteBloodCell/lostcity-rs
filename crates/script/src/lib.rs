@@ -26,6 +26,7 @@ use std::{
 
 const PRELUDE: &str = include_str!("prelude.lua");
 const JOBS: &str = include_str!("jobs.lua");
+const GOODS: &str = include_str!("goods.lua");
 /// The session, while a script runs.
 const SESSION: &str = "session";
 /// How long a script may run before it waits. Others wait for it.
@@ -155,7 +156,10 @@ impl Bot {
         let main = script.map(|(file, source)| lua.load(source).set_name(format!("@{file}")).set_mode(ChunkMode::Text).into_function()).transpose()?;
         let prelude = shared.chunk(&lua, "prelude", PRELUDE)?;
         let library = shared.clone();
-        native.set("jobs", lua.create_function(move |lua, (): ()| library.chunk(lua, "jobs", JOBS))?)?;
+        native.set("library", lua.create_function(move |lua, name: String| match name.as_str() {
+            "jobs" => library.chunk(lua, "jobs", JOBS),
+            _ => library.chunk(lua, "goods", GOODS),
+        })?)?;
         let handle = prelude.call((native, main))?;
         // Making all this leaves garbage behind.
         lua.gc_collect()?;

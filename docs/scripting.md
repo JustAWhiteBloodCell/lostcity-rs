@@ -99,8 +99,39 @@ near), `stuck`, `timeout`, `died` or `too_far`. Without a `timeout` it has as lo
 
 The way is looked up in a map of the whole world, which all bots of a process share and which loads in
 about a second when first asked for. It knows the world as it is at the start: what players or quests
-change on the way is found out by walking there. Stairs and ladders are for the script to use, with
+change on the way is found out by walking there. From another floor or a cellar `walkTo` looks for the
+nearest stairs down or up if there is no way otherwise; going to a floor above is for the script, with
 `interactLoc`.
+
+The world tests who plays now and then: someone turns up and wants to be talked to. Left alone, they
+send the character to some far place, cellars included, so a script that runs for hours should
+look for NPCs that call its name in `sdk.getChat()`.
+
+## Things
+
+    bot.openBank() bot.closeBank()              -- the nearest booth or banker in sight
+    bot.depositItem(item, amount)               -- all without an amount
+    bot.depositAll(except)                      -- all that is carried, but what matches the pattern
+    bot.withdrawItem(item, amount, { asNote })  -- one without an amount, -1 for all
+    sdk.isBankOpen() sdk.getBankItems() sdk.findBankItem(pattern) sdk.countBankItems(pattern)
+
+    bot.openShop(npc) bot.closeShop()           -- the nearest who trades
+    bot.buyFromShop(item, amount) bot.sellToShop(item, amount)
+    sdk.isShopOpen() sdk.getShopItems() sdk.findShopItem(pattern)
+
+    bot.tradeWith(player, timeout)              -- both ask, by this
+    bot.offerItem(item, amount)
+    bot.acceptTrade(timeout)                    -- once for the offers, once more to confirm
+    bot.declineTrade()
+    sdk.getTradeState()                         -- isOpen screen partner myOffer theirOffer myAccepted partnerAccepted
+
+    bot.equipItem(item) bot.unequipItem(item) bot.eatFood(item)
+    bot.useItemOnLoc(item, loc) bot.useItemOnNpc(item, npc) bot.burnLogs(logs)
+    bot.attackNpc(npc, timeout)                 -- until they fight
+    sdk.getPrayerState() sdk.sendTogglePrayer("thick_skin")
+
+Those that move an amount tell `requestedAmount` and what became of it, such as `amountDeposited`, and
+succeed only if all of it moved. `scripts/goods.lua` shows them all at work.
 
 ## Single requests
 
@@ -149,4 +180,5 @@ loop and watch it with `read_log` and `screenshot`.
 
 ## Not here yet
 
-From rs-sdk: banking, shops, trading, combat, prayer, and the crafting jobs. Its Grand Exchange does not exist in this game.
+From rs-sdk: combat styles, spells as whole jobs, serving trades, and the crafting jobs. Its Grand
+Exchange does not exist in this game.

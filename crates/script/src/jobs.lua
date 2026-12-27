@@ -32,6 +32,27 @@ end
 
 local function distance(ax, az, bx, bz) return math.max(math.abs(ax - bx), math.abs(az - bz)) end
 
+-- To where the way goes on: down from a floor, up from a cellar, which lie 6400 tiles north of what is
+-- above them. Characters get to such places when they leave random events alone. Returns whether it went.
+local function climb(z)
+    local me = sdk.getPlayer()
+    local how = me.level > 0 and "down" or me.z >= 6400 and z < 6400 and "up"
+    local stairs, op
+    -- The nearest that can be reached, or else the nearest.
+    for _, it in ipairs(how and sdk.findNearbyLocs("ladder|stair|rope|trap") or {}) do
+        local down = (not stairs or it.reachable and not stairs.reachable) and optionOf(it, "^climb.?" .. how)
+        if down then stairs, op = it, down end
+    end
+    if not op then return false end
+    -- It may be behind a door.
+    if not stairs.reachable then bot.walkTo(stairs.x, stairs.z, 1, { stay = true }) end
+    if not native.useLoc(stairs.x, stairs.z, stairs.id, { "op", op }) then return false end
+    return til((stairs.distance + 10) * TICK, function()
+        local now = sdk.getPlayer()
+        return now.level ~= me.level or math.abs(now.z - me.z) > 3000
+    end) or false
+end
+
 -- Any distance on one level, opening doors on the way. Doors that do not open are left alone for half a
 -- minute, in favour of another way.
 function bot.walkTo(x, z, tolerance, options)
@@ -40,7 +61,11 @@ function bot.walkTo(x, z, tolerance, options)
     local limit = options and options.timeout
     local last = sdk.getTick() + math.ceil((limit or 120000) / TICK)
     local best, worse, stuck, px, pz = math.huge, 0, 0, nil, nil
-    local planned = false
+    local planned, climbs = false, options and options.stay and 6 or 0
+    local function away()
+        climbs = climbs + 1
+        return climbs <= 6 and climb(z)
+    end
     while sdk.getTick() < last do
         local me = sdk.getPlayer()
         if distance(me.x, me.z, x, z) <= tolerance then return sent(true, "Arrived") end
@@ -49,6 +74,7 @@ function bot.walkTo(x, z, tolerance, options)
             local how, steps, ex, ez = native.depart(x, z, math.max(tolerance, 10), sdk.getTick())
             if how == "ok" then
                 if steps == 0 or distance(ex, ez, x, z) > tolerance and distance(me.x, me.z, ex, ez) == 0 then
+                    if away() then goto again end
                     return sent(false, ("No way to (%d, %d) from here"):format(x, z), "cant_reach")
                 end
                 -- Without a limit of the caller's there is time for the way at half of walking pace.
@@ -61,6 +87,7 @@ function bot.walkTo(x, z, tolerance, options)
             elseif how ~= "loading" then
                 -- The map does not know everything, such as what is made for one player.
                 local ok, near = native.walk(x, z, tolerance, true)
+                if not ok and away() then goto again end
                 if not ok then return sent(false, ("No way to (%d, %d)"):format(x, z), near and "cant_reach" or "too_far") end
                 bot.waitForIdle()
                 me = sdk.getPlayer()
@@ -72,6 +99,7 @@ function bot.walkTo(x, z, tolerance, options)
         if planned then
             local what, a, b, c, d = native.follow(true)
             if what == "there" then
+                if away() then planned = false goto again end
                 return sent(false, ("No way to (%d, %d), only near it"):format(x, z), "cant_reach")
             elseif what == "lost" then
                 planned = false
@@ -92,6 +120,7 @@ function bot.walkTo(x, z, tolerance, options)
             end
         end
         wait(wake)
+        ::again::
     end
     return sent(false, "Walked for too long", "timeout")
 end
@@ -208,13 +237,4 @@ function bot.chopTree(it)
     if not result.success then return result end
     local how = til(60000, function() return sdk.getSkillXp("Woodcutting") > xp and "cut" or refused(since) end)
     return how == "cut" and result or fail(result, how or "timeout", "Got no logs")
-end
-
--- Every job takes a tick at least, so that a script which tries again and again does not hold up all bots.
-local function took(since, ...)
-    if sdk.getTick() == since then wait() end
-    return ...
-end
-for name, job in pairs(bot) do
-    if type(job) == "function" then bot[name] = function(...) return took(sdk.getTick(), job(...)) end end
 end

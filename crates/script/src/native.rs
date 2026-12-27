@@ -455,6 +455,7 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
     add(lua, t, "logout", |_, s, (): ()| Ok(s.logout()))?;
     add(lua, t, "design", |_, s, female: bool| { let design = s.default_design(female); s.save_design(&design); Ok(()) })?;
     add(lua, t, "hasTab", |_, s, tab: usize| Ok(s.game().ui.tabs.get(tab).is_some_and(Option::is_some)))?;
+    add(lua, t, "text", |_, s, component: u16| Ok(s.text(component).map(str::to_owned)))?;
     add(lua, t, "modal", |_, s, (): ()| Ok(s.game().ui.main))?;
     add(lua, t, "varp", |_, s, id: usize| Ok(s.game().varps.get(id).copied()))?;
     let (shared, own): (Rc<Shared>, String) = (shared.clone(), name.to_owned());
