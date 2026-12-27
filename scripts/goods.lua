@@ -57,8 +57,8 @@ end
 sdk.sendCommand("tele 0,50,50,14,46")
 sdk.waitForTicks(3)
 check("open a shop", bot.openShop("shop"))
-check("buy", bot.buyFromShop("^pot$", 2))
-check("sell", bot.sellToShop("^pot$", 2))
+check("buy", bot.buyFromShop("^pot$"))
+check("sell", bot.sellToShop("^pot$"))
 check("close the shop", bot.closeShop())
 -- Not where the other one has a fire.
 sdk.sendCommand(#sdk.getNearbyPlayers() > 0 and bots.name > other and "tele 0,50,50,28,18" or "tele 0,50,50,22,18")
