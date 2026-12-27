@@ -59,14 +59,21 @@ impl Isaac {
         }
     }
 
+    /// The value that `next_u32` will return.
+    #[inline]
+    pub fn peek(&self) -> u32 {
+        self.rsl[self.count - 1]
+    }
+
     #[inline]
     pub fn next_u32(&mut self) -> u32 {
+        let value = self.peek();
+        self.count -= 1;
         if self.count == 0 {
             self.generate();
             self.count = 256;
         }
-        self.count -= 1;
-        self.rsl[self.count]
+        value
     }
 }
 

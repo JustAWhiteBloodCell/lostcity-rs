@@ -8,4 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+lc-cache.workspace = true
+lc-client.workspace = true
 lc-io.workspace = true
+mio = { version = "1.2.6", features = ["net", "os-poll"] }

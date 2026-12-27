@@ -8,4 +8,5 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+lc-cache.workspace = true
 lc-io.workspace = true

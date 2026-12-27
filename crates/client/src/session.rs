@@ -1,0 +1,396 @@
+use crate::{
+    Event, Game, LoginError, ProtocolError,
+    prot::{REVISION, SIZES, client},
+};
+use lc_cache::{Assets, SceneLookup};
+use lc_io::{Isaac, Reader, Writer, rsa_encrypt, text};
+use std::{
+    collections::VecDeque,
+    hash::{BuildHasher, Hasher, RandomState},
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub struct Credentials {
+    pub username: String,
+    pub password: String,
+}
+
+/// Public key that login blocks are encrypted with, in decimal.
+const RSA_EXPONENT: &str = "58778699976184461502525193738213253649000149147835990136706041084440742975821";
+const RSA_MODULUS: &str = "7162900525229798032761816791230527296329313291232324290237849263501208207972894053929065636522363163621000728841182238772712427862772219676577293600221789";
+
+#[derive(Clone)]
+pub struct Options {
+    /// RSA exponent and modulus in decimal, if the server does not use the stock key.
+    pub rsa: Option<(String, String)>,
+    /// Keep interpolated positions and animation frames up to date, for a renderer.
+    pub animate: bool,
+    /// Longest silence before telling the server that the session is alive. It gives up on a client
+    /// after 30 to 60 seconds; the original sends something every second.
+    pub keepalive_ms: u64,
+    /// Chat messages to remember.
+    pub history: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { rsa: None, animate: false, keepalive_ms: 5_000, history: 100 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    Login(LoginError),
+    Protocol(ProtocolError),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Failure::Login(e) => e.fmt(f),
+            Failure::Protocol(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Failure {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    LoggingIn,
+    InGame,
+    /// The server ended the session properly.
+    LoggedOut,
+    Failed(Failure),
+}
+
+/// Counters for benchmarks and for checking the decoder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Traffic {
+    pub bytes_in: u64,
+    pub packets_in: u64,
+    /// Packets that had bytes left after decoding. Anything but zero is a decoder bug.
+    pub leftovers: u64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// Eight ignored bytes and a response code.
+    Greeting,
+    Seed,
+    Response,
+    /// Staff level and whether the mouse is tracked.
+    Welcome,
+    Packets,
+}
+
+/// Remembers a packet whose body has not fully arrived.
+#[derive(Clone, Copy)]
+struct Header {
+    opcode: u8,
+    size: usize,
+}
+
+pub struct Session {
+    pub(crate) assets: Arc<Assets>,
+    credentials: Credentials,
+    pub(crate) options: Options,
+    status: Status,
+    stage: Stage,
+    reconnecting: bool,
+    input: Vec<u8>,
+    cipher: Option<Box<Isaac>>,
+    header: Option<Header>,
+    previous: [u8; 2],
+    pub(crate) out: Writer,
+    last_sent: u64,
+    pub(crate) events: VecDeque<Event>,
+    pub(crate) now: i64,
+    pub(crate) game: Box<Game>,
+    traffic: Traffic,
+}
+
+fn random_u32() -> u32 {
+    // The standard library seeds this from the operating system.
+    RandomState::new().build_hasher().finish() as u32
+}
+
+impl Session {
+    /// Starts logging in: the first bytes to send are ready in [`Session::output`].
+    pub fn new(assets: Arc<Assets>, credentials: Credentials, options: Options) -> Self {
+        let mut session = Session {
+            game: Box::new(Game::new(&assets)),
+            assets,
+            credentials,
+            options,
+            status: Status::LoggingIn,
+            stage: Stage::Greeting,
+            reconnecting: false,
+            input: Vec::new(),
+            cipher: None,
+            header: None,
+            previous: [0; 2],
+            out: Writer::default(),
+            last_sent: 0,
+            events: VecDeque::new(),
+            now: 0,
+            traffic: Traffic::default(),
+        };
+        session.greet();
+        session
+    }
+
+    /// Starts over on a new connection, resuming the game if the server still has the character.
+    pub fn reconnect(&mut self) {
+        self.reconnecting = self.stage == Stage::Packets && self.status == Status::InGame || self.reconnecting && self.status == Status::LoggingIn;
+        self.status = Status::LoggingIn;
+        self.input.clear();
+        self.header = None;
+        self.cipher = None;
+        self.greet();
+    }
+
+    fn greet(&mut self) {
+        self.stage = Stage::Greeting;
+        self.out = Writer::default();
+        self.out.p1(14);
+        self.out.p1((text::to_userhash(&self.credentials.username) >> 16) as i32 & 0x1f);
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    pub fn is_in_game(&self) -> bool {
+        self.status == Status::InGame
+    }
+
+    pub fn username(&self) -> &str {
+        &self.credentials.username
+    }
+
+    pub fn game(&self) -> &Game {
+        &self.game
+    }
+
+    pub fn assets(&self) -> &Arc<Assets> {
+        &self.assets
+    }
+
+    pub fn traffic(&self) -> Traffic {
+        self.traffic
+    }
+
+    /// Current time in client cycles, as of the last call that passed the time.
+    pub fn cycle(&self) -> i64 {
+        self.now
+    }
+
+    pub fn next_event(&mut self) -> Option<Event> {
+        self.events.pop_front()
+    }
+
+    /// Bytes to send. Remove what was written.
+    pub fn output(&mut self) -> &mut Vec<u8> {
+        &mut self.out.data
+    }
+
+    /// Handles bytes from the server. `now_ms` is any monotonic clock, shared by all calls.
+    pub fn receive(&mut self, bytes: &[u8], now_ms: u64) {
+        self.set_time(now_ms);
+        self.traffic.bytes_in += bytes.len() as u64;
+        if self.input.is_empty() {
+            let used = self.consume(bytes, now_ms);
+            self.input.extend_from_slice(&bytes[used..]);
+        } else {
+            let mut input = std::mem::take(&mut self.input);
+            input.extend_from_slice(bytes);
+            let used = self.consume(&input, now_ms);
+            input.drain(..used);
+            self.input = input;
+        }
+    }
+
+    /// Lets time pass: keeps the connection alive and advances timed changes. Calling it a few times
+    /// a second is plenty, unless the session is drawn.
+    pub fn tick(&mut self, now_ms: u64) {
+        self.set_time(now_ms);
+        if self.status != Status::InGame {
+            return;
+        }
+        if !self.out.data.is_empty() {
+            self.last_sent = now_ms;
+        } else if now_ms.saturating_sub(self.last_sent) >= self.options.keepalive_ms {
+            self.out.op(client::NO_TIMEOUT);
+            self.last_sent = now_ms;
+        }
+    }
+
+    fn set_time(&mut self, now_ms: u64) {
+        let now = (now_ms / crate::CYCLE_MS) as i64;
+        if now <= self.now {
+            return;
+        }
+        let assets = self.assets.clone();
+        if self.options.animate {
+            // After a long pause only the end result matters.
+            for cycle in (self.now + 1).max(now - 500)..=now {
+                crate::motion::advance(&mut self.game, cycle, &assets.config);
+            }
+        }
+        self.now = now;
+        self.game.advance(now, &assets.config);
+    }
+
+    /// Processes whole messages and returns how many bytes they took.
+    fn consume(&mut self, data: &[u8], now_ms: u64) -> usize {
+        let mut pos = 0;
+        while matches!(self.status, Status::LoggingIn | Status::InGame) {
+            let rest = &data[pos..];
+            let used = if self.stage == Stage::Packets { self.packet(rest) } else { self.login_step(rest, now_ms) };
+            match used {
+                Some(n) => pos += n,
+                None => return pos,
+            }
+        }
+        data.len()
+    }
+
+    fn login_step(&mut self, data: &[u8], now_ms: u64) -> Option<usize> {
+        match self.stage {
+            Stage::Greeting => {
+                let code = *data.get(8)?;
+                if code == 0 { self.stage = Stage::Seed } else { self.respond(code, now_ms) }
+                Some(9)
+            }
+            Stage::Seed => {
+                let seed = data.first_chunk::<8>()?;
+                self.send_login(i64::from_be_bytes(*seed));
+                Some(8)
+            }
+            Stage::Response => {
+                self.respond(*data.first()?, now_ms);
+                Some(1)
+            }
+            Stage::Welcome => {
+                self.game.staff_level = *data.first_chunk::<2>()?.first()?;
+                self.enter(now_ms);
+                Some(2)
+            }
+            Stage::Packets => None,
+        }
+    }
+
+    fn respond(&mut self, code: u8, now_ms: u64) {
+        match code {
+            2 => {
+                *self.game = Game::new(&self.assets);
+                self.stage = Stage::Welcome;
+            }
+            15 => self.enter(now_ms),
+            _ => self.status = Status::Failed(Failure::Login(LoginError(code))),
+        }
+    }
+
+    fn enter(&mut self, now_ms: u64) {
+        self.stage = Stage::Packets;
+        self.status = Status::InGame;
+        self.reconnecting = false;
+        self.last_sent = now_ms;
+        self.game.reboot_at = None;
+        self.events.push_back(Event::LoggedIn);
+    }
+
+    fn send_login(&mut self, server_seed: i64) {
+        let mut seed = [random_u32() % 99_999_999, random_u32() % 99_999_999, (server_seed >> 32) as u32, server_seed as u32];
+        let mut block = Writer::default();
+        block.p1(10);
+        for s in seed {
+            block.p4(s as i32);
+        }
+        block.p4(1337);
+        block.pstr(&self.credentials.username);
+        block.pstr(&self.credentials.password);
+        let (e, n) = self.options.rsa.as_ref().map_or((RSA_EXPONENT, RSA_MODULUS), |(e, n)| (e, n));
+        // Only a malformed custom key fails, which the server then reports as a bad login.
+        let block = rsa_encrypt(&block.data, e, n).unwrap_or_default();
+
+        self.out.p1(if self.reconnecting { 18 } else { 16 });
+        self.out.sized(|w| {
+            w.p1(255);
+            w.p2(REVISION);
+            w.p1(0);
+            for crc in self.assets.checksums {
+                w.p4(crc);
+            }
+            w.sized(|w| w.data.extend(&block));
+        });
+        self.out.cipher = Some(Box::new(Isaac::new(&seed)));
+        for s in &mut seed {
+            *s = s.wrapping_add(50);
+        }
+        self.cipher = Some(Box::new(Isaac::new(&seed)));
+        self.stage = Stage::Response;
+    }
+
+    fn packet(&mut self, data: &[u8]) -> Option<usize> {
+        let mut used = 0;
+        let header = match self.header {
+            Some(h) => h,
+            None => {
+                // The cipher may only advance once per packet, so wait for the whole header first.
+                let raw = *data.first()?;
+                let opcode = raw.wrapping_sub(self.cipher.as_ref().map_or(0, |c| c.peek() as u8));
+                let (length, size) = match SIZES[opcode as usize] {
+                    -1 => (1, *data.get(1)? as usize),
+                    -2 => (2, u16::from_be_bytes([*data.get(1)?, *data.get(2)?]) as usize),
+                    n => (0, n as usize),
+                };
+                if let Some(c) = &mut self.cipher {
+                    c.next_u32();
+                }
+                used = 1 + length;
+                self.header = Some(Header { opcode, size });
+                Header { opcode, size }
+            }
+        };
+        let Some(body) = data.get(used..used + header.size) else {
+            // Keep the parsed header, so that its bytes are not looked at twice.
+            return (used > 0).then_some(used);
+        };
+        self.header = None;
+        self.traffic.packets_in += 1;
+        let mut r = Reader::new(body);
+        if let Err(reason) = self.decode(header.opcode, &mut r).and_then(|()| if r.overrun() { Err("body too short") } else { Ok(()) }) {
+            let error = ProtocolError { reason, opcode: header.opcode, size: header.size, previous: self.previous };
+            self.status = Status::Failed(Failure::Protocol(error));
+        }
+        if r.remaining() > 0 && self.status == Status::InGame {
+            self.traffic.leftovers += 1;
+        }
+        self.previous = [header.opcode, self.previous[0]];
+        Some(used + header.size)
+    }
+
+    pub(crate) fn end(&mut self) {
+        self.status = Status::LoggedOut;
+        self.events.push_back(Event::LoggedOut);
+    }
+
+    /// Enters the scene the server sent us to if its map files are there, and otherwise returns which
+    /// ones to give to [`Assets::add_map`]. Call this after every [`Session::receive`].
+    pub fn load_scene(&mut self) -> Vec<u16> {
+        if self.game.scene.is_some() || self.game.awaiting_players || self.game.centre_zone == (0, 0) || self.status != Status::InGame {
+            return Vec::new();
+        }
+        match self.assets.scene(self.game.centre_zone) {
+            SceneLookup::Missing(files) => files,
+            SceneLookup::Ready(scene) => {
+                self.game.enter_scene(scene, &self.assets.config);
+                self.out.op(client::MAP_BUILD_COMPLETE);
+                self.events.push_back(Event::SceneReady);
+                Vec::new()
+            }
+        }
+    }
+}

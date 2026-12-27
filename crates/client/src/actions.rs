@@ -1,0 +1,386 @@
+//! What a player can do. Each action writes the same packets as the original client.
+
+use crate::{
+    Friend, Game, Goal, MessageKind, Session,
+    entity::COLOURS,
+    find_route,
+    prot::client::*,
+};
+use lc_cache::interface::Button;
+use lc_io::text;
+
+/// How to interact with something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    /// One of its options, from 1 to 5.
+    Op(u8),
+    /// The spell that a component stands for.
+    Spell(u16),
+    /// An item from an inventory slot.
+    Item { id: u16, slot: u16, component: u16 },
+}
+
+/// Opcodes for options 1 to 5, spells and items.
+struct Ops([u8; 5], u8, u8);
+
+const OBJ: Ops = Ops([OPOBJ1, OPOBJ2, OPOBJ3, OPOBJ4, OPOBJ5], OPOBJT, OPOBJU);
+const NPC: Ops = Ops([OPNPC1, OPNPC2, OPNPC3, OPNPC4, OPNPC5], OPNPCT, OPNPCU);
+const LOC: Ops = Ops([OPLOC1, OPLOC2, OPLOC3, OPLOC4, OPLOC5], OPLOCT, OPLOCU);
+const PLAYER: Ops = Ops([OPPLAYER1, OPPLAYER2, OPPLAYER3, OPPLAYER4, OPPLAYER5], OPPLAYERT, OPPLAYERU);
+const HELD: Ops = Ops([OPHELD1, OPHELD2, OPHELD3, OPHELD4, OPHELD5], OPHELDT, OPHELDU);
+const INV_BUTTON: [u8; 5] = [INV_BUTTON1, INV_BUTTON2, INV_BUTTON3, INV_BUTTON4, INV_BUTTON5];
+
+const LOGOUT_CODE: u16 = 205;
+
+/// A character's looks, as chosen at the start of the game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Design {
+    pub female: bool,
+    /// Body part configs for hair, beard, torso, arms, hands, legs and feet.
+    pub parts: [u8; 7],
+    /// Hair, torso, legs, feet and skin.
+    pub colours: [u8; 5],
+}
+
+impl Session {
+    /// The first available part of each kind, which is what the design screen starts with.
+    pub fn default_design(&self, female: bool) -> Design {
+        let first = |part: i32| self.assets.config.idks.iter().position(|k| !k.disable && k.part == part).map_or(255, |i| i as u8);
+        Design { female, parts: std::array::from_fn(|i| first(i as i32 + if female { 7 } else { 0 })), colours: [0; 5] }
+    }
+
+    pub fn save_design(&mut self, design: &Design) {
+        self.out.op(IDK_SAVEDESIGN);
+        self.out.p1(design.female as i32);
+        self.out.data.extend(design.parts);
+        self.out.data.extend(design.colours.iter().zip(COLOURS).map(|(&c, count)| c.min(count - 1)));
+    }
+
+    /// Walks to a world tile, or next to it if it is blocked. Returns whether there is a way.
+    pub fn walk_to(&mut self, x: i32, z: i32, run: bool) -> bool {
+        self.walk(MOVE_GAMECLICK, (x, z), Goal::Tile, true, run)
+    }
+
+    fn walk(&mut self, opcode: u8, (x, z): (i32, i32), goal: Goal, nearest: bool, run: bool) -> bool {
+        let g = &*self.game;
+        if g.scene.is_none() {
+            return false;
+        }
+        let (bx, bz) = g.base;
+        let (px, pz) = g.me.entity.tile();
+        let map = &g.collision[g.level as usize & 3];
+        let Some(route) = find_route(map, (px - bx, pz - bz), (x - bx, z - bz), goal, nearest) else { return false };
+        let (sx, sz) = route[0];
+        let corners = &route[1..route.len().min(25)];
+        self.out.op(opcode);
+        self.out.p1(corners.len() as i32 * 2 + 5);
+        self.out.p1(run as i32);
+        self.out.p2(sx as i32 + bx);
+        self.out.p2(sz as i32 + bz);
+        for &(cx, cz) in corners {
+            self.out.p1(cx as i32 - sx as i32);
+            self.out.p1(cz as i32 - sz as i32);
+        }
+        true
+    }
+
+    fn approach(&mut self, tile: (i32, i32), goal: Goal) -> bool {
+        self.walk(MOVE_OPCLICK, tile, goal, false, false)
+    }
+
+    /// Writes an interaction: opcode, what it is with, and what is used on it.
+    fn interact(&mut self, ops: &Ops, verb: Verb, target: &[i32]) {
+        self.game.ui.count_dialog = false;
+        self.out.op(match verb {
+            Verb::Op(n) => ops.0[(n.clamp(1, 5) - 1) as usize],
+            Verb::Spell(_) => ops.1,
+            Verb::Item { .. } => ops.2,
+        });
+        for &v in target {
+            self.out.p2(v);
+        }
+        match verb {
+            Verb::Op(_) => {}
+            Verb::Spell(component) => self.out.p2(component as i32),
+            Verb::Item { id, slot, component } => {
+                for v in [id, slot, component] {
+                    self.out.p2(v as i32);
+                }
+            }
+        }
+    }
+
+    /// Interacts with an item on the ground. Like the other `use_` methods, this returns whether the
+    /// target exists and can be walked to; the server gets the request as long as it exists.
+    pub fn use_ground_item(&mut self, x: i32, z: i32, id: u16, verb: Verb) -> bool {
+        let level = self.game.level;
+        if !self.game.ground_items.iter().any(|i| (i.level, i.x, i.z, i.id) == (level, x, z, id)) {
+            return false;
+        }
+        // An item can lie on a table, and is then picked up from beside it.
+        let reachable = self.approach((x, z), Goal::Tile) || self.approach((x, z), Goal::Beside { width: 1, length: 1, blocked_sides: 0 });
+        self.interact(&OBJ, verb, &[x, z, id as i32]);
+        reachable
+    }
+
+    pub fn use_npc(&mut self, index: u16, verb: Verb) -> bool {
+        let Some(tile) = self.game.npc(index).map(|n| n.entity.tile()) else { return false };
+        let reachable = self.approach(tile, Goal::Beside { width: 1, length: 1, blocked_sides: 0 });
+        self.interact(&NPC, verb, &[index as i32]);
+        reachable
+    }
+
+    pub fn use_player(&mut self, index: u16, verb: Verb) -> bool {
+        let Some(tile) = self.game.players.iter().find(|p| p.index == index).map(|p| p.entity.tile()) else { return false };
+        let reachable = self.approach(tile, Goal::Beside { width: 1, length: 1, blocked_sides: 0 });
+        self.interact(&PLAYER, verb, &[index as i32]);
+        reachable
+    }
+
+    /// Interacts with a loc, given its south-west tile.
+    pub fn use_loc(&mut self, x: i32, z: i32, id: u16, verb: Verb) -> bool {
+        let Some(loc) = self.game.find_loc(x, z, id) else { return false };
+        let goal = match loc.shape {
+            10 | 11 | 22 => {
+                let Some(kind) = self.assets.config.locs.get(id as usize) else { return false };
+                let (width, length) = (kind.width as i32, kind.length as i32);
+                let turned = loc.angle & 1 == 1;
+                let sides = kind.forceapproach as u32;
+                Goal::Beside {
+                    width: if turned { length } else { width },
+                    length: if turned { width } else { length },
+                    blocked_sides: ((sides << loc.angle & 0xf) + (sides >> (4 - loc.angle))) as u8,
+                }
+            }
+            shape => Goal::Wall { shape, angle: loc.angle },
+        };
+        let reachable = self.approach((x, z), goal);
+        self.interact(&LOC, verb, &[x, z, id as i32]);
+        reachable
+    }
+
+    /// Interacts with an item in an inventory, by slot. Returns whether there is one.
+    pub fn use_held(&mut self, component: u16, slot: u16, verb: Verb) -> bool {
+        let Some(item) = self.item(component, slot) else { return false };
+        self.interact(&HELD, verb, &[item as i32, slot as i32, component as i32]);
+        true
+    }
+
+    /// Chooses an option (1 to 5) that an interface has for its items, such as withdrawing from a bank.
+    pub fn inv_button(&mut self, component: u16, slot: u16, option: u8) -> bool {
+        let Some(item) = self.item(component, slot) else { return false };
+        self.game.ui.count_dialog = false;
+        self.out.op(INV_BUTTON[(option.clamp(1, 5) - 1) as usize]);
+        for v in [item, slot, component] {
+            self.out.p2(v as i32);
+        }
+        true
+    }
+
+    fn item(&self, component: u16, slot: u16) -> Option<u16> {
+        Some((*self.game.ui.inventory(component).get(slot as usize)?)?.id)
+    }
+
+    /// Moves an item to another slot, either swapping or inserting.
+    pub fn inv_move(&mut self, component: u16, from: u16, to: u16, insert: bool) {
+        if let Some(inv) = self.game.ui.inventories.get_mut(&component)
+            && (from.max(to) as usize) < inv.len()
+        {
+            let (from, to) = (from as usize, to as usize);
+            match insert {
+                false => inv.swap(from, to),
+                true if from < to => inv[from..=to].rotate_left(1),
+                true => inv[to..=from].rotate_right(1),
+            }
+        }
+        self.out.op(INV_BUTTOND);
+        for v in [component, from, to] {
+            self.out.p2(v as i32);
+        }
+        self.out.p1(insert as i32);
+    }
+
+    /// Clicks a button, whatever its kind. Returns false for components that aren't buttons.
+    pub fn click(&mut self, component: u16) -> bool {
+        let assets = self.assets.clone();
+        let Some(c) = assets.interfaces.get(component) else { return false };
+        match c.button {
+            Button::None | Button::Target => return false,
+            Button::Close => {
+                self.close_modal();
+                return true;
+            }
+            Button::Continue => return self.resume(component),
+            Button::Ok | Button::Toggle | Button::Select => {}
+        }
+        self.game.ui.count_dialog = false;
+        self.out.op(IF_BUTTON);
+        self.out.p2(component as i32);
+        // The client shows the result right away; the server confirms or corrects it later.
+        if let Some(varp) = c.button_varp() {
+            let old = self.game.varps.get(varp as usize).copied().unwrap_or(0);
+            let new = match c.button {
+                Button::Toggle => Some(1 - old),
+                Button::Select => c.conditions.first().map(|c| c.operand as i32),
+                _ => None,
+            };
+            if let (Some(new), Some(v)) = (new, self.game.varps.get_mut(varp as usize)) {
+                *v = new;
+            }
+        }
+        true
+    }
+
+    /// Continues a dialogue. Only the first click counts until the server opens something else.
+    pub fn resume(&mut self, component: u16) -> bool {
+        if self.game.ui.resumed {
+            return false;
+        }
+        self.game.ui.resumed = true;
+        self.out.op(RESUME_PAUSEBUTTON);
+        self.out.p2(component as i32);
+        true
+    }
+
+    /// Continues whichever dialogue is open in the chat area, if it has a continue button.
+    pub fn resume_chat(&mut self) -> bool {
+        let button = self.game.ui.chat.and_then(|root| self.find_component(root, &|c| c.button == Button::Continue));
+        button.is_some_and(|b| self.resume(b))
+    }
+
+    /// First component inside `root` (included) that satisfies a condition, in drawing order.
+    pub fn find_component(&self, root: u16, wanted: &dyn Fn(&lc_cache::interface::Component) -> bool) -> Option<u16> {
+        let c = self.assets.interfaces.get(root)?;
+        if wanted(c) {
+            return Some(root);
+        }
+        c.children().iter().filter(|child| child.id != root).find_map(|child| self.find_component(child.id, wanted))
+    }
+
+    /// Answers a request for a number.
+    pub fn enter_count(&mut self, count: i32) {
+        self.game.ui.count_dialog = false;
+        self.out.op(RESUME_P_COUNTDIALOG);
+        self.out.p4(count);
+    }
+
+    pub fn close_modal(&mut self) {
+        self.out.op(CLOSE_MODAL);
+        self.game.ui.open(None, None, None);
+    }
+
+    /// Shows a side tab. The tutorial wants to know when the one it flashes is clicked.
+    pub fn select_tab(&mut self, tab: u8) {
+        self.game.ui.active_tab = tab;
+        if self.game.ui.flashing_tab == Some(tab) {
+            self.game.ui.flashing_tab = None;
+            self.out.op(TUT_CLICKSIDE);
+            self.out.p1(tab as i32);
+        }
+    }
+
+    pub fn say(&mut self, message: &str) {
+        self.say_styled(message, 0, 0);
+    }
+
+    pub fn say_styled(&mut self, message: &str, colour: u8, effect: u8) {
+        let packed = text::pack_chat(message);
+        self.out.op(MESSAGE_PUBLIC);
+        self.out.sized(|w| {
+            w.p1(colour as i32);
+            w.p1(effect as i32);
+            w.data.extend(&packed);
+        });
+        let shown = text::unpack_chat(&packed);
+        let until = self.now + 150;
+        self.game.me.entity.say(shown.clone(), colour, effect, until);
+        let name = self.game.me.name().to_owned();
+        self.message(MessageKind::Public, name, shown);
+    }
+
+    pub fn message_friend(&mut self, name: &str, message: &str) {
+        let packed = text::pack_chat(message);
+        let hash = text::to_userhash(name);
+        self.out.op(MESSAGE_PRIVATE);
+        self.out.sized(|w| {
+            w.p8(hash);
+            w.data.extend(&packed);
+        });
+        self.message(MessageKind::PrivateTo, text::screen_name_of(hash), text::unpack_chat(&packed));
+    }
+
+    /// Public, private and trade filter.
+    pub fn set_chat_modes(&mut self, modes: [u8; 3]) {
+        self.game.chat_modes = modes;
+        self.out.op(CHAT_SETMODE);
+        self.out.data.extend(modes);
+    }
+
+    pub fn add_friend(&mut self, name: &str) -> bool {
+        let hash = text::to_userhash(name);
+        let g: &mut Game = &mut self.game;
+        let limit = if g.members { 200 } else { 100 };
+        let name = text::screen_name_of(hash);
+        if hash == 0 || g.friends.len() >= limit || g.friends.iter().any(|f| f.hash == hash) || g.ignores.contains(&hash) || name == g.me.name() {
+            return false;
+        }
+        g.friends.push(Friend { hash, name, world: 0 });
+        self.out.op(FRIENDLIST_ADD);
+        self.out.p8(hash);
+        true
+    }
+
+    pub fn remove_friend(&mut self, name: &str) -> bool {
+        let hash = text::to_userhash(name);
+        let Some(i) = self.game.friends.iter().position(|f| f.hash == hash) else { return false };
+        self.game.friends.remove(i);
+        self.out.op(FRIENDLIST_DEL);
+        self.out.p8(hash);
+        true
+    }
+
+    pub fn add_ignore(&mut self, name: &str) -> bool {
+        let hash = text::to_userhash(name);
+        let g = &mut *self.game;
+        if hash == 0 || g.ignores.len() >= 100 || g.ignores.contains(&hash) || g.friends.iter().any(|f| f.hash == hash) {
+            return false;
+        }
+        g.ignores.push(hash);
+        self.out.op(IGNORELIST_ADD);
+        self.out.p8(hash);
+        true
+    }
+
+    pub fn remove_ignore(&mut self, name: &str) -> bool {
+        let hash = text::to_userhash(name);
+        let Some(i) = self.game.ignores.iter().position(|&h| h == hash) else { return false };
+        self.game.ignores.remove(i);
+        self.out.op(IGNORELIST_DEL);
+        self.out.p8(hash);
+        true
+    }
+
+    /// Reports a player for breaking a rule (0 to 11). Moderators can also mute.
+    pub fn report(&mut self, name: &str, rule: u8, mute: bool) {
+        self.close_modal();
+        self.out.op(SEND_SNAPSHOT);
+        self.out.p8(text::to_userhash(name));
+        self.out.p1(rule as i32);
+        self.out.p1(mute as i32);
+    }
+
+    /// Sends a `::` command, without the colons.
+    pub fn command(&mut self, command: &str) {
+        self.out.op(CLIENT_CHEAT);
+        self.out.sized(|w| w.pstr(command));
+    }
+
+    /// Asks to log out. The server refuses for a while after combat.
+    pub fn logout(&mut self) -> bool {
+        let button = self.assets.interfaces.iter().find(|(_, c)| c.clientcode == LOGOUT_CODE).map(|(id, _)| id);
+        let Some(button) = button else { return false };
+        self.out.op(IF_BUTTON);
+        self.out.p2(button as i32);
+        true
+    }
+}

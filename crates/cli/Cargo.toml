@@ -1,0 +1,18 @@
+[package]
+name = "lc-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lc"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+lc-cache.workspace = true
+lc-client.workspace = true
+lc-io.workspace = true
+lc-net.workspace = true
