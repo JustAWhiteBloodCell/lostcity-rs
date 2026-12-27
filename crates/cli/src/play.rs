@@ -130,6 +130,10 @@ struct App {
     hidden: bool,
     /// Whether the mouse moved since the last frame, which decides what a click does.
     moved: bool,
+    /// Whether we asked for a redraw. If not, the window lost what it showed.
+    due: bool,
+    lost: bool,
+    presented: Instant,
     next: Instant,
     result: Result,
 }
@@ -141,6 +145,7 @@ impl App {
         self.driver.animate(player.id, true);
         self.release();
         self.shown = index;
+        self.lost = true;
     }
 
     /// Lets go of every key and button, for when we would not hear of it.
@@ -179,7 +184,7 @@ impl App {
         let view = player.view.get_or_insert_with(|| View::new(self.art.clone(), self.models.clone()));
         let ready = self.driver.session(player.id).is_some_and(Session::is_in_game);
         let known = self.driver.session(player.id).is_some_and(|s| s.game().me.appearance.is_some());
-        let pixels = match self.driver.link(player.id) {
+        match self.driver.link(player.id) {
             Some(Link::Closed(why)) => view.notice(&[why]),
             _ if known && !ready => view.notice(&["Connection lost", "Please wait - attempting to reestablish"]),
             _ if !ready => view.notice(&["Connecting to server..."]),
@@ -189,10 +194,13 @@ impl App {
             },
         };
         let (w, h) = screen.fit.size;
-        if let (Some(w), Some(h)) = (NonZeroU32::new(w as u32), NonZeroU32::new(h as u32)) {
+        // A request of the system to redraw can hide behind one of ours, so never wait for long.
+        let show = view.changed() || self.lost || self.presented.elapsed() > Duration::from_secs(1);
+        if show && let (Some(w), Some(h)) = (NonZeroU32::new(w as u32), NonZeroU32::new(h as u32)) {
+            (self.lost, self.presented) = (false, Instant::now());
             screen.surface.resize(w, h).map_err(|e| e.to_string())?;
             let mut buffer = screen.surface.buffer_mut().map_err(|e| e.to_string())?;
-            screen.fit.draw(pixels, &mut buffer);
+            screen.fit.draw(view.screen(), &mut buffer);
             screen.window.pre_present_notify();
             buffer.present().map_err(|e| e.to_string())?;
         }
@@ -278,6 +286,7 @@ impl ApplicationHandler for App {
                 if let Some(screen) = &mut self.screen {
                     screen.fit = Fit::new(size.width as usize, size.height as usize);
                 }
+                self.lost = true;
             }
             WindowEvent::Occluded(hidden) => self.hidden = hidden,
             WindowEvent::Focused(false) => self.release(),
@@ -302,6 +311,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => self.key(&event),
             WindowEvent::RedrawRequested => {
+                self.lost |= !std::mem::take(&mut self.due);
                 if let Err(e) = self.draw() {
                     self.stop(events, Err(e));
                 }
@@ -329,6 +339,7 @@ impl ApplicationHandler for App {
             // Never tries to make up for frames that were missed.
             self.next = (self.next + FRAME).max(now);
             if let (Some(screen), false) = (&self.screen, self.hidden) {
+                self.due = true;
                 screen.window.request_redraw();
             }
         }
@@ -349,7 +360,7 @@ pub fn run(world: &World, files: &Files, mut driver: Driver, names: &[&str]) -> 
     });
     let players = players.collect();
     let next = Instant::now();
-    let mut app = App { driver, players, shown: 0, art, models, wanted, asked: HashSet::new(), screen: None, hidden: false, moved: false, next, result: Ok(()) };
+    let mut app = App { driver, players, shown: 0, art, models, wanted, asked: HashSet::new(), screen: None, hidden: false, moved: false, due: false, lost: true, presented: next, next, result: Ok(()) };
     app.show(0);
     EventLoop::new()?.run_app(&mut app)?;
 

@@ -8,9 +8,12 @@ use crate::{
     panels::{self, CHAT_HEIGHT},
     stage::{Stage, Tools},
 };
-use lc_client::Session;
+use lc_client::{Game, Session};
 use lc_render::{Canvas, RenderAssets};
-use std::sync::Arc;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
 
 pub const WIDTH: usize = 765;
 pub const HEIGHT: usize = 503;
@@ -59,14 +62,56 @@ pub struct View {
     pub(crate) walk: Option<(i32, i32)>,
     /// Interfaces that were open in the last frame, whose animations go on.
     open: Vec<u16>,
+    /// What the panels and the map were last painted from.
+    panels: Option<Panels>,
+    mapped: Option<Mapped>,
+    /// Whether the mouse or keyboard did something since the last frame.
+    pub(crate) touched: bool,
+    /// Whether the last frame differs from the one before it.
+    changed: bool,
 }
 
-fn copy(screen: &mut [u32], from: &Canvas, (x, y): (i32, i32)) {
+/// What everything around the scene depends on, besides input and things that move by themselves.
+/// Flashing also serves as a limit on how long anything can be out of date.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Panels {
+    revision: u64,
+    models: u32,
+    flash: bool,
+    over: [Option<u16>; 3],
+}
+
+/// What the map depends on besides [`Panels`].
+#[derive(PartialEq, Eq)]
+struct Mapped {
+    panels: Panels,
+    yaw: i32,
+    places: u64,
+}
+
+/// Stands for where everyone on the map is.
+fn places(game: &Game) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let others = game.players.iter().map(|p| &p.entity).chain(game.npcs.iter().map(|n| &n.entity));
+    for entity in others.chain([&game.me.entity]) {
+        entity.fine.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Returns whether that changed anything.
+fn copy(screen: &mut [u32], from: &Canvas, (x, y): (i32, i32)) -> bool {
+    let mut changed = false;
     let (x, w) = (x as usize, (from.width() as usize).min(WIDTH - x as usize));
     let rows = screen.as_chunks_mut::<WIDTH>().0.iter_mut().skip(y as usize);
     for (to, from) in rows.zip(from.pixels().chunks_exact(from.width() as usize)) {
-        to[x..x + w].copy_from_slice(&from[..w]);
+        let (to, from) = (&mut to[x..x + w], &from[..w]);
+        if to != from {
+            to.copy_from_slice(from);
+            changed = true;
+        }
     }
+    changed
 }
 
 /// Good enough to look random.
@@ -149,6 +194,10 @@ impl View {
             control: false,
             walk: None,
             open: Vec::new(),
+            panels: None,
+            mapped: None,
+            touched: false,
+            changed: true,
             art,
         }
     }
@@ -165,6 +214,10 @@ impl View {
         let elapsed = (cycle - self.drawn).clamp(0, 500) as i32;
         self.drawn = cycle;
         self.models.set_palette(self.art.palette(panels::setting(session.game(), &assets, 1)));
+        // Counted before painting: a model that arrives meanwhile may have been left out.
+        let models = self.models.assets.added();
+        // What just ended shows for the last time in the frame before.
+        let busy = self.is_busy();
         self.animate(session, elapsed);
         self.pass(session, elapsed);
 
@@ -202,6 +255,7 @@ impl View {
             (self.choices, self.local.over, self.hovered, bars) = (hover.choices, hover.over, hover.slot, hover.bars);
         }
         self.scroll(session, &bars, elapsed);
+        let (revision, now_busy) = (session.revision(), self.is_busy());
 
         let art = &*self.art;
         let mut on = Self::brush(art, &self.local, session, elapsed);
@@ -216,43 +270,56 @@ impl View {
                 overlays::status(p);
             });
         }
-        nudges.extend(on.paint(&mut self.panes.side, Area::Side, &mut self.models, |p| {
-            let ui = &p.game.ui;
-            art.side_back.draw(p.canvas, 0, 0);
-            if let Some(root) = ui.side.or(ui.tabs.get(ui.active_tab as usize).copied().flatten()) {
-                p.root(root);
-            }
-            if let Some(menu) = menu_in(Area::Side) {
-                menu.draw(p.canvas, art, self.local.mouse);
-            }
-        }));
-        let (scroll, height) = (self.chat_scroll, &mut self.chat_height);
-        nudges.extend(on.paint(&mut self.panes.chat, Area::Chat, &mut self.models, |p| {
-            let new = panels::chat(p, scroll);
-            if new > 0 {
-                *height = new;
-            }
-            if let Some(menu) = menu_in(Area::Chat) {
-                menu.draw(p.canvas, art, self.local.mouse);
-            }
-        }));
+        let panels = Panels { revision, models, flash: panels::blink(cycle), over: self.local.over };
+        let stale = std::mem::take(&mut self.touched) || busy || now_busy || self.panels != Some(panels);
+        self.panels = Some(panels);
+        if stale {
+            nudges.extend(on.paint(&mut self.panes.side, Area::Side, &mut self.models, |p| {
+                let ui = &p.game.ui;
+                art.side_back.draw(p.canvas, 0, 0);
+                if let Some(root) = ui.side.or(ui.tabs.get(ui.active_tab as usize).copied().flatten()) {
+                    p.root(root);
+                }
+                if let Some(menu) = menu_in(Area::Side) {
+                    menu.draw(p.canvas, art, self.local.mouse);
+                }
+            }));
+            let (scroll, height) = (self.chat_scroll, &mut self.chat_height);
+            nudges.extend(on.paint(&mut self.panes.chat, Area::Chat, &mut self.models, |p| {
+                let new = panels::chat(p, scroll);
+                if new > 0 {
+                    *height = new;
+                }
+                if let Some(menu) = menu_in(Area::Chat) {
+                    menu.draw(p.canvas, art, self.local.mouse);
+                }
+            }));
+        }
         let game = session.game();
-        panels::minimap(&mut self.panes.map, art, game, &assets.config, cycle, self.stage.camera.yaw, &self.stage.map, &self.stage.symbols);
-        panels::tabs(&mut self.panes.top_tabs, art, game, cycle, false);
-        panels::tabs(&mut self.panes.bottom_tabs, art, game, cycle, true);
-        panels::chat_modes(&mut self.panes.modes, art, game);
+        let mapped = Some(Mapped { panels: Panels { over: [None; 3], ..panels }, yaw: self.stage.camera.yaw, places: places(game) });
+        let moved = self.mapped != mapped;
+        if moved {
+            self.mapped = mapped;
+            panels::minimap(&mut self.panes.map, art, game, &assets.config, cycle, self.stage.camera.yaw, &self.stage.map, &self.stage.symbols);
+        }
+        if stale {
+            panels::tabs(&mut self.panes.top_tabs, art, game, cycle, false);
+            panels::tabs(&mut self.panes.bottom_tabs, art, game, cycle, true);
+            panels::chat_modes(&mut self.panes.modes, art, game);
+        }
 
         let p = &self.panes;
-        for (canvas, at) in [
-            (&p.game, GAME),
-            (&p.map, MAP),
-            (&p.side, SIDE),
-            (&p.chat, CHAT),
-            (&p.top_tabs, TOP_TABS),
-            (&p.bottom_tabs, BOTTOM_TABS),
-            (&p.modes, MODES),
+        self.changed = false;
+        for (painted, canvas, at) in [
+            (true, &p.game, GAME),
+            (moved, &p.map, MAP),
+            (stale, &p.side, SIDE),
+            (stale, &p.chat, CHAT),
+            (stale, &p.top_tabs, TOP_TABS),
+            (stale, &p.bottom_tabs, BOTTOM_TABS),
+            (stale, &p.modes, MODES),
         ] {
-            copy(&mut self.screen, canvas, at);
+            self.changed |= painted && copy(&mut self.screen, canvas, at);
         }
         for (layer, by) in nudges {
             self.scroll_layer(session, layer, by);
@@ -268,8 +335,32 @@ impl View {
             self.art.fonts[1].draw_centred(canvas, line, 257, y + 1, 0);
             self.art.fonts[1].draw_centred(canvas, line, 256, y, 0xffffff);
         }
-        copy(&mut self.screen, canvas, GAME);
+        self.changed = copy(&mut self.screen, canvas, GAME);
         &self.screen
+    }
+
+    /// Draws the last frame again, and all of it. That should never make a difference.
+    pub fn redraw(&mut self, session: &mut Session) -> &[u32] {
+        (self.panels, self.mapped) = (None, None);
+        // Water has moved on since.
+        let ahead = self.models.renderer.pen.scrolls();
+        if let Some(then) = self.models.renderer.forget() {
+            self.models.renderer.pen.set_scrolls(then);
+        }
+        self.draw(session);
+        self.models.renderer.pen.set_scrolls(ahead);
+        &self.screen
+    }
+
+    /// Whether the screen looks different from the one before it.
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// Whether anything in the panels moves by itself.
+    fn is_busy(&self) -> bool {
+        let l = &self.local;
+        self.held || l.menu.is_some() || l.drag.is_some() || l.pressed.is_some() || !l.frames.is_empty()
     }
 
     /// Lets time pass for what only this view knows about.

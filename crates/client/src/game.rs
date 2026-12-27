@@ -380,23 +380,28 @@ impl Game {
         }
     }
 
-    /// Applies and ends timed changes, and drops finished effects.
-    pub(crate) fn advance(&mut self, now: i64, config: &Configs) {
+    /// Applies and ends timed changes, and drops finished effects. Returns whether that changed more
+    /// than effects.
+    pub(crate) fn advance(&mut self, now: i64, config: &Configs) -> bool {
+        let mut changed = false;
         if self.scene.is_some() && self.loc_changes.iter().any(|c| !c.applied && c.start <= now || c.end.is_some_and(|e| e <= now)) {
             self.revert_locs(config, |c| c.end.is_some_and(|e| e <= now));
             let due: Vec<_> = self.loc_changes.iter().filter(|c| !c.applied && c.start <= now).copied().collect();
             for change in due {
                 self.change_loc(change, now, config);
             }
+            changed = true;
         }
         if self.destination == Some(self.me.entity.tile()) {
             self.destination = None;
+            changed = true;
         }
         self.projectiles.retain(|p| p.end >= now);
         // The longest effects last a few seconds; a renderer hides them earlier by frame count.
         self.map_anims.retain(|a| a.start + 500 >= now);
         // A renderer only needs to see each once.
         self.loc_motions.retain(|m| m.start + 100 >= now);
+        changed
     }
 
     /// Puts everyone where they are going, after time in which nobody animated them.

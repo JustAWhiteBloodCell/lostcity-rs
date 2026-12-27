@@ -151,6 +151,22 @@ pub fn run(world: &World, files: &Files, driver: Driver, name: &str, script: &[&
                 })?;
                 fs::write(rest, png(WIDTH, HEIGHT, studio.view.screen()))?;
             }
+            "same" => {
+                // Whether leaving out what should look the same really makes no difference.
+                studio.settle(&mut p, id)?;
+                for frame in 0..rest.parse::<u32>()? {
+                    let session = p.driver.session_mut(id).ok_or("no session")?;
+                    let screen = studio.view.draw(session).to_vec();
+                    let anew = studio.view.redraw(session);
+                    let wrong: Vec<_> = (0..screen.len()).filter(|&i| screen[i] != anew[i]).collect();
+                    if let Some(first) = wrong.first() {
+                        return Err(format!("frame {frame}: {} pixels are out of date, the first at {},{}", wrong.len(), first % WIDTH, first / WIDTH).into());
+                    }
+                    let next = Instant::now() + Duration::from_millis(CYCLE_MS);
+                    p.until("next frame", id, 10, |_, _| Instant::now() >= next)?;
+                }
+                println!("nothing was out of date");
+            }
             "time" => {
                 // Frames at the usual pace, so that everything moves as it does in a window.
                 let frames: u32 = rest.parse()?;

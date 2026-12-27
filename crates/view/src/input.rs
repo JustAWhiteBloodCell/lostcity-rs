@@ -85,6 +85,7 @@ fn edit(text: &mut String, c: char, allowed: bool, limit: usize) {
 impl View {
     /// The mouse moved to a point of the screen.
     pub fn mouse_move(&mut self, x: i32, y: i32) {
+        self.touched = true;
         self.local.mouse = (x, y);
         if let Some(drag) = &mut self.local.drag {
             drag.moved |= (x - drag.grab.0).abs() > 5 || (y - drag.grab.1).abs() > 5;
@@ -93,6 +94,7 @@ impl View {
 
     /// A mouse button went down. The choices are those that the last frame showed.
     pub fn mouse_down(&mut self, session: &mut Session, button: Button) {
+        self.touched = true;
         self.held = button == Button::Left;
         let at = self.local.mouse;
         if button == Button::Left && session.game().ui.tutorial_message.is_some() {
@@ -169,6 +171,7 @@ impl View {
 
     /// The mouse button went up.
     pub fn mouse_up(&mut self, session: &mut Session) {
+        self.touched = true;
         self.held = false;
         let Some(drag) = self.local.drag.take() else { return };
         if drag.moved && drag.cycles >= 5 {
@@ -364,6 +367,7 @@ impl View {
 
     /// A key that types a character. Enter is `'\n'` and backspace `'\u{8}'`.
     pub fn type_char(&mut self, session: &mut Session, c: char) {
+        self.touched = true;
         let enter = c == '\n';
         let ui = &session.game().ui;
         let reporting = ui.main.is_some() && ui.main == session.assets().interfaces.layer_with_code(special::REPORT_INPUT);

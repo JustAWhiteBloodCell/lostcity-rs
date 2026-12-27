@@ -159,8 +159,9 @@ impl Renderer {
     }
 
     /// Draws all of the next scene anew, and until then takes less memory.
-    pub fn forget(&mut self) {
-        self.replay = None;
+    /// Returns how far flowing textures were in the last one.
+    pub fn forget(&mut self) -> Option<[u8; 2]> {
+        self.replay.take().map(|r| r.scrolls())
     }
 
     /// Whether the last scene looks different from the one before it.

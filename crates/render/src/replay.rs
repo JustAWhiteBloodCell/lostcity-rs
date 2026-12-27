@@ -227,6 +227,10 @@ impl Replay {
         (self.scene.width(), self.scene.height()) == (canvas.width(), canvas.height())
     }
 
+    pub fn scrolls(&self) -> [u8; 2] {
+        self.scrolls
+    }
+
     pub fn begin(&mut self, stamp: Stamp, scrolls: [u8; 2]) {
         std::mem::swap(&mut self.now, &mut self.before);
         self.now.clear();

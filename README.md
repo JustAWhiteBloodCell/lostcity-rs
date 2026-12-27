@@ -26,6 +26,7 @@ sessions as you like, and drawing them is optional.
     cargo test --workspace                  # includes thousands of results recorded from the original
     lc check                                # plays: talks, trades items, walks, reconnects
     harness/scenes.sh DIR                   # plays the same scenes with both clients, compares pictures
+    harness/same.sh                         # whether frames that leave out what stayed the same are right
     lc swarm 1500                           # what many sessions cost
 
 `harness/scenes.sh` reports differing pixels for each part of the screen. Everything but the scene, the
@@ -33,7 +34,8 @@ map and turning figures should report 0; those have creatures and water that mov
 pictures it leaves behind show where they differ.
 
 1,500 wandering sessions took 183 KiB each and 14% of one core. A window showing one of three sessions
-took about 55 MB and 18% of one core.
+took about 73 MB and 9% of one core: it only draws what changed, 1.4 to 1.5 ms per frame with a still
+camera.
 
 ## Not ported
 

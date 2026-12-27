@@ -1,6 +1,7 @@
 use crate::{
     Event, Game, LoginError, ProtocolError,
     prot::{REVISION, SIZES, client},
+    watched::Watched,
 };
 use lc_cache::{Assets, SceneLookup};
 use lc_io::{Isaac, Reader, Writer, rsa_encrypt, text};
@@ -106,7 +107,7 @@ pub struct Session {
     last_sent: u64,
     pub(crate) events: VecDeque<Event>,
     pub(crate) now: i64,
-    pub(crate) game: Box<Game>,
+    pub(crate) game: Watched<Game>,
     traffic: Traffic,
 }
 
@@ -119,7 +120,7 @@ impl Session {
     /// Starts logging in: the first bytes to send are ready in [`Session::output`].
     pub fn new(assets: Arc<Assets>, credentials: Credentials, options: Options) -> Self {
         let mut session = Session {
-            game: Box::new(Game::new(&assets)),
+            game: Watched::new(Game::new(&assets)),
             assets,
             credentials,
             options,
@@ -171,6 +172,12 @@ impl Session {
 
     pub fn game(&self) -> &Game {
         &self.game
+    }
+
+    /// Goes up with every change to the game, by the server or by an action, but not when things only
+    /// move between tiles or finish an animation. What is computed from the game can be kept until then.
+    pub fn revision(&self) -> u64 {
+        self.game.revision()
     }
 
     pub fn assets(&self) -> &Arc<Assets> {
@@ -233,7 +240,7 @@ impl Session {
     /// Starts or stops keeping up what only a renderer needs, at any time.
     pub fn set_animated(&mut self, animate: bool) {
         if animate && !self.options.animate {
-            self.game.settle(self.now);
+            self.game.quietly().settle(self.now);
         }
         self.options.animate = animate;
     }
@@ -247,11 +254,13 @@ impl Session {
         if self.options.animate {
             // After a long pause only the end result matters.
             for cycle in (self.now + 1).max(now - 500)..=now {
-                crate::motion::advance(&mut self.game, cycle, &assets.config);
+                crate::motion::advance(self.game.quietly(), cycle, &assets.config);
             }
         }
         self.now = now;
-        self.game.advance(now, &assets.config);
+        if self.game.quietly().advance(now, &assets.config) {
+            self.game.touch();
+        }
     }
 
     /// Processes whole messages and returns how many bytes they took.
@@ -425,6 +434,23 @@ mod tests {
         let mut session = Session::new(assets.clone(), credentials, Options { animate, ..Options::default() });
         session.enter(0);
         session
+    }
+
+    #[test]
+    fn revisions_count_changes_only() {
+        let Some(assets) = assets() else { return };
+        let mut session = in_game(&assets, true);
+        let mut changed = |act: &mut dyn FnMut(&mut Session)| {
+            let before = session.revision();
+            act(&mut session);
+            session.revision() != before
+        };
+        assert!(!changed(&mut |s| s.tick(5000)));
+        assert!(!changed(&mut |s| _ = (s.next_event(), s.game().npc(1).is_some(), s.dialogue().len())));
+        assert!(changed(&mut |s| s.receive(&[195, 42], 5000)));
+        assert!(changed(&mut |s| s.select_tab(4)));
+        assert!(changed(&mut |s| s.scroll(1, 4)));
+        assert!(changed(&mut |s| s.notice("hello")));
     }
 
     #[test]

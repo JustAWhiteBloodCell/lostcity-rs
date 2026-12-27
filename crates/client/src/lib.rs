@@ -12,6 +12,7 @@ mod prot;
 mod script;
 mod session;
 mod ui;
+mod watched;
 
 pub use entity::{COLOURS as DESIGN_COLOURS, Anims, Appearance, Carried, Chat, Entity, ExactMove, Hit, Npc, Player, Spotanim, Step, Target};
 pub use event::{Event, LoginError, Message, MessageKind, ProtocolError};

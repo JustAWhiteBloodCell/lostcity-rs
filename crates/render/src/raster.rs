@@ -80,8 +80,13 @@ impl Pen {
         (self.origin_x, self.origin_y) = (canvas.width() / 2, canvas.height() / 2);
     }
 
-    pub(crate) fn scrolls(&self) -> [u8; 2] {
+    /// How far the flowing textures are.
+    pub fn scrolls(&self) -> [u8; 2] {
         FLOWING.map(|id| self.scroll[id])
+    }
+
+    pub fn set_scrolls(&mut self, scrolls: [u8; 2]) {
+        FLOWING.iter().zip(scrolls).for_each(|(&id, scroll)| self.scroll[id] = scroll);
     }
 
     /// Copies something from the last frame, if it is sure to look the same.

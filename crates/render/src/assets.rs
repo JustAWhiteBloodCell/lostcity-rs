@@ -6,7 +6,10 @@ use lc_cache::config::Configs;
 use std::{
     collections::{BTreeSet, HashMap},
     hash::Hash,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 /// How many built models to keep.
@@ -73,6 +76,7 @@ pub struct RenderAssets {
     models: Vec<OnceLock<Option<Model>>>,
     frames: Vec<OnceLock<AnimFrame>>,
     built: Mutex<Built>,
+    added: AtomicU32,
     wanted: Mutex<BTreeSet<u16>>,
 }
 
@@ -101,7 +105,13 @@ impl RenderAssets {
     pub fn add_model(&self, id: u16, data: Option<&[u8]>) {
         if let Some(slot) = self.models.get(id as usize) {
             slot.get_or_init(|| data.and_then(Model::decode));
+            self.added.fetch_add(1, Ordering::Release);
         }
+    }
+
+    /// Goes up when models are added, which may complete what was left out before.
+    pub fn added(&self) -> u32 {
+        self.added.load(Ordering::Acquire)
     }
 
     /// Adds an inflated animation file.
