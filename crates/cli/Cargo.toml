@@ -12,11 +12,14 @@ path = "src/main.rs"
 workspace = true
 
 [features]
-default = ["window"]
+default = ["window", "sound"]
 # The `play` command. Everything else works without a display, and builds without these.
 window = ["dep:softbuffer", "dep:winit"]
+# What the window sounds like. On Linux this takes the headers of ALSA (libasound2-dev) to build.
+sound = ["window", "dep:cpal", "dep:lc-sound"]
 
 [dependencies]
+cpal = { version = "0.18.2", optional = true }
 flate2 = "1"
 serde_json = "1"
 lc-cache.workspace = true
@@ -25,6 +28,7 @@ lc-io.workspace = true
 lc-net.workspace = true
 lc-render.workspace = true
 lc-script.workspace = true
+lc-sound = { workspace = true, optional = true }
 lc-view.workspace = true
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"], optional = true }
 winit = { version = "0.30.12", optional = true }

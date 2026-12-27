@@ -4,7 +4,7 @@ mod driver;
 mod fetch;
 
 pub use driver::{Driver, Link, Policy, SessionId};
-pub use fetch::{FetchError, Files, OnDemand, load_archive, load_assets, load_checksums};
+pub use fetch::{FetchError, Files, OnDemand, load_archive, load_assets, load_checksums, load_public};
 
 /// Where a world listens.
 #[derive(Debug, Clone, PartialEq, Eq)]

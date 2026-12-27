@@ -8,6 +8,8 @@ use lc_net::{Driver, Files, Link, OnDemand, Policy, SessionId, World, load_asset
 use lc_render::RenderAssets;
 use lc_view::{Art, Button, Form, HEIGHT, Key, Title, View, WIDTH, noise, starting};
 use softbuffer::{Context, Surface};
+#[cfg(feature = "sound")]
+use {crate::sound::Sound, lc_sound::Ear};
 use std::{
     collections::HashSet,
     num::NonZeroU32,
@@ -27,6 +29,33 @@ use winit::{
     keyboard::{Key as Pressed, NamedKey},
     window::{Window, WindowId},
 };
+
+/// Stands in for the sound of a client that is built without it.
+#[cfg(not(feature = "sound"))]
+mod quiet {
+    use super::*;
+    use lc_client::Event;
+
+    #[derive(Default)]
+    pub struct Ear;
+
+    impl Ear {
+        pub fn hear(&mut self, _: &Event) {}
+        pub fn ignore(&mut self) {}
+    }
+
+    pub struct Sound;
+
+    impl Sound {
+        pub fn new(_: &World, _: &Files, _: &Arc<Assets>) -> Result<Self> {
+            Err("this client was built without it".into())
+        }
+        pub fn change(&mut self, _: Option<&Session>, _: &Ear) {}
+        pub fn turn(&mut self, _: Option<&Session>, _: &mut Ear, _: i32) {}
+    }
+}
+#[cfg(not(feature = "sound"))]
+use quiet::{Ear, Sound};
 
 const FRAME: Duration = Duration::from_millis(CYCLE_MS);
 const F_KEYS: [NamedKey; 12] = [
@@ -120,6 +149,8 @@ struct Game {
     wanted: Sender<Vec<u16>>,
     /// Models on their way.
     asked: HashSet<u16>,
+    /// What the server is and where files go, for the sound.
+    source: (World, Files),
 }
 
 impl Game {
@@ -136,6 +167,7 @@ struct Seat {
     id: Option<SessionId>,
     /// Made when it is first shown in the game.
     view: Option<View>,
+    ear: Ear,
 }
 
 struct Screen {
@@ -150,6 +182,10 @@ struct App {
     progress: (String, i32),
     title: Option<Title>,
     game: Option<Game>,
+    mute: bool,
+    sound: Option<Sound>,
+    /// Cycle up to which there has been sound.
+    heard: i64,
     seats: Vec<Seat>,
     shown: usize,
     screen: Option<Screen>,
@@ -184,6 +220,34 @@ impl App {
         }
         self.shown = index;
         self.lost = true;
+        self.tune();
+    }
+
+    /// Goes over to the music of the seat that is shown.
+    fn tune(&mut self) {
+        let (Some(game), Some(sound), seat) = (&self.game, &mut self.sound, &self.seats[self.shown]) else { return };
+        sound.change(seat.id.and_then(|id| game.driver.session(id)).filter(|s| s.is_in_game()), &seat.ear);
+    }
+
+    fn cycle(&self) -> i64 {
+        (self.started.elapsed().as_millis() as u64 / CYCLE_MS) as i64
+    }
+
+    /// Lets the time since the last call be heard.
+    fn listen(&mut self) {
+        let cycle = self.cycle();
+        let cycles = cycle - std::mem::replace(&mut self.heard, cycle);
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            match (&mut self.sound, &self.game) {
+                (Some(sound), Some(game)) if i == self.shown => {
+                    let session = seat.id.and_then(|id| game.driver.session(id)).filter(|s| s.is_in_game());
+                    if cycles > 0 {
+                        sound.turn(session, &mut seat.ear, cycles as i32);
+                    }
+                }
+                _ => seat.ear.ignore(),
+            }
+        }
     }
 
     /// Lets go of every key and button, for when we would not hear of it.
@@ -229,12 +293,11 @@ impl App {
 
     fn draw(&mut self) -> Result {
         self.moved = false;
-        let title = self.title();
+        let (title, cycle) = (self.title(), self.cycle());
         let Some(screen) = &mut self.screen else { return Ok(()) };
         if screen.window.title() != title {
             screen.window.set_title(&title);
         }
-        let cycle = (self.started.elapsed().as_millis() as u64 / CYCLE_MS) as i64;
         let seat = &mut self.seats[self.shown];
         let session = self.game.as_mut().zip(seat.id).and_then(|(game, id)| game.driver.session_mut(id));
         // Someone who was in the game before keeps looking at it while the connection is mended.
@@ -285,13 +348,21 @@ impl App {
     }
 
     /// Takes in what has been loaded.
-    fn listen(&mut self) {
+    fn learn(&mut self) {
         while let Ok(news) = self.news.try_recv() {
             match news {
                 News::Title(title) => self.title = Some(*title),
                 News::Progress(what, percent) => self.progress = (what, percent),
                 News::Ready(game) => {
+                    if !self.mute {
+                        let (world, files) = &game.source;
+                        match Sound::new(world, files, game.driver.assets()) {
+                            Ok(sound) => self.sound = Some(sound),
+                            Err(e) => eprintln!("no sound: {e}"),
+                        }
+                    }
                     self.game = Some(*game);
+                    self.tune();
                     for seat in 0..self.seats.len() {
                         if !self.seats[seat].form.name.is_empty() {
                             self.login(seat, true);
@@ -307,10 +378,16 @@ impl App {
     fn turn(&mut self, wait: Duration) -> Result {
         let Some(game) = &mut self.game else { return Ok(()) };
         for id in game.driver.turn(wait)? {
+            let mut seat = self.seats.iter_mut().find(|s| s.id == Some(id));
             if let Some(session) = game.driver.session_mut(id) {
-                while session.next_event().is_some() {}
+                while let Some(event) = session.next_event() {
+                    if let Some(seat) = &mut seat {
+                        seat.ear.hear(&event);
+                    }
+                }
             }
         }
+        let mut back = false;
         for (i, seat) in self.seats.iter_mut().enumerate() {
             let Some(id) = seat.id else { continue };
             if seat.view.is_none() && i == self.shown && game.driver.session(id).is_some_and(Session::is_in_game) {
@@ -324,8 +401,12 @@ impl App {
                 Some(&Status::Failed(Failure::Login(why))) => seat.form.refused(why),
                 _ => seat.form.unreachable(),
             }
-            (seat.id, seat.view) = (None, None);
+            (seat.id, seat.view, seat.ear) = (None, None, Ear::default());
             self.lost = true;
+            back |= i == self.shown;
+        }
+        if back {
+            self.tune();
         }
         Ok(())
     }
@@ -448,10 +529,11 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        self.listen();
+        self.learn();
         if let Err(e) = self.turn(Duration::ZERO) {
             self.stop(events, Err(e));
         }
+        self.listen();
         let now = Instant::now();
         if now >= self.next {
             // Never tries to make up for frames that were missed.
@@ -489,7 +571,7 @@ fn load(world: &World, files: &Files, news: &Sender<News>, titled: &mut bool) ->
     let (wanted, requests) = channel();
     let (service, to) = (OnDemand::new(world.clone(), files.clone()), models.clone());
     thread::Builder::new().name("model loader".into()).spawn(move || load_models(&assets, service, &to, &requests))?;
-    Ok(Game { driver, art, models, wanted, asked: HashSet::new() })
+    Ok(Game { driver, art, models, wanted, asked: HashSet::new(), source: (world.clone(), files.clone()) })
 }
 
 /// Tries to load everything until that succeeds.
@@ -510,7 +592,7 @@ fn load_all(world: &World, files: &Files, news: &Sender<News>) {
 }
 
 /// Opens the window. Characters with a name log in by themselves.
-pub fn run(world: &World, files: &Files, names: &[&str]) -> Result {
+pub fn run(world: &World, files: &Files, names: &[&str], mute: bool) -> Result {
     let (sender, news) = channel();
     let (world, files) = (world.clone(), files.clone());
     thread::Builder::new().name("loader".into()).spawn(move || load_all(&world, &files, &sender))?;
@@ -529,6 +611,9 @@ pub fn run(world: &World, files: &Files, names: &[&str]) -> Result {
         progress: (String::new(), 0),
         title: None,
         game: None,
+        mute,
+        sound: None,
+        heard: 0,
         seats,
         shown: 0,
         screen: None,

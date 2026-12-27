@@ -7,6 +7,8 @@ mod mcp;
 #[cfg(feature = "window")]
 mod play;
 mod shot;
+#[cfg(feature = "sound")]
+mod sound;
 mod swarm;
 
 use lc_client::{Credentials, Options};
@@ -15,12 +17,13 @@ use std::{error::Error, process::ExitCode, sync::{Arc, OnceLock}};
 
 pub type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
-const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DIR] COMMAND
+const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DIR] [--mute] COMMAND
   check             play through a series of checks (the world must allow debug commands)
   swarm N [SECS]    run N sessions that wander about, and report what they cost
   play [NAME...]    open a window to play in. Characters that are named log in by themselves, with
                     LC_PASSWORD as their password. F1 to F12 choose which one to see and play,
-                    and the first key that is free gives another title screen to log in with
+                    and the first key that is free gives another title screen to log in with.
+                    --mute leaves out the sound
   run SCRIPT NAME...
                     play characters by a Lua script, without drawing anything
   mcp               let an agent start bots, run Lua in them and look at the game, by the Model
@@ -33,7 +36,7 @@ const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DI
 fn run() -> Result {
     let mut world = World { host: "127.0.0.1".into(), web_port: 18888, game_port: 43694 };
     let mut cache = String::from(".harness/cache");
-    let mut words = Vec::new();
+    let (mut words, mut mute) = (Vec::new(), false);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(USAGE);
@@ -42,6 +45,7 @@ fn run() -> Result {
             "--web" => world.web_port = value()?.parse()?,
             "--game" => world.game_port = value()?.parse()?,
             "--cache" => cache = value()?,
+            "--mute" => mute = true,
             _ => words.push(arg),
         }
     }
@@ -57,11 +61,15 @@ fn run() -> Result {
         ["swarm", n] => swarm::run(connect, n.parse()?, 60),
         ["swarm", n, secs] => swarm::run(connect, n.parse()?, secs.parse()?),
         #[cfg(feature = "window")]
-        ["play", ref names @ ..] => play::run(&world, &files, names),
+        ["play", ref names @ ..] => play::run(&world, &files, names, mute),
         ["run", script, ref names @ ..] if !names.is_empty() => fleet::run(&world, &files, connect()?, script, names),
         ["mcp"] => mcp::run(&world, &files, connect()?),
         ["shot", name, ref steps @ ..] => shot::run(&world, &files, connect, name, steps),
-        _ => Err(USAGE.into()),
+        _ => {
+            // Without a window there is nothing to mute.
+            let _ = mute;
+            Err(USAGE.into())
+        }
     }
 }
 

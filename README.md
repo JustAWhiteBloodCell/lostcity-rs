@@ -11,7 +11,9 @@ sessions as you like, and drawing them is optional.
 `play` keeps every session in the game and draws the one you look at. The first F key that is not taken yet
 opens another title screen. For another world, use `--host`,
 `--web` and `--game`, and give the password in `LC_PASSWORD`. Without a display,
-`cargo build --release --no-default-features` leaves the window out.
+`cargo build --release --no-default-features` leaves the window out. `--mute` leaves out the sound, and so does
+building with `--no-default-features --features window`; on Linux, sound takes `libasound2-dev` to build. Music needs
+the instruments that the world's web server has for the original client.
 
 | Crate | What it is |
 | --- | --- |
@@ -22,6 +24,7 @@ opens another title screen. For another world, use `--host`,
 | `lc-render` | Software renderer for models and landscape |
 | `lc-view` | The original screen, mouse and keyboard, for any session |
 | `lc-script` | Lua scripts that play sessions. [docs/scripting.md](docs/scripting.md) is the guide, with the whole API |
+| `lc-sound` | Sound effects, the same as the original's to the last sample, and music |
 | `lc-cli` | The `lc` command: `play`, `run`, `mcp`, `check`, `swarm`, `shot` |
 
 ## Checking it
@@ -49,7 +52,7 @@ camera.
 
 ## Not ported
 
-- Sound and music, and the filter for bad language.
+- The filter for bad language.
 - What the original reports or does against bots: mouse, camera and focus tracking, and its random
   drifting of the camera, the map and the map's symbols.
 - The debug commands of the client itself, such as `::fps`.

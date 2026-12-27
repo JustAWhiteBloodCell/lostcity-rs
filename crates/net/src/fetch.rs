@@ -135,6 +135,18 @@ pub fn load_archive(world: &World, files: &Files, checksums: &[i32; 9], name: &s
     files.archive(world, name, checksums[i])
 }
 
+/// Something else that the web server has, by its path. There are no checksums for these, so a copy on
+/// disk counts as good.
+pub fn load_public(world: &World, files: &Files, path: &str) -> Result<Vec<u8>, FetchError> {
+    let copy = files.0.join(path.rsplit('/').next().unwrap_or(path));
+    if let Ok(data) = fs::read(&copy) {
+        return Ok(data);
+    }
+    let data = http_get(world, path)?;
+    files.store(&copy, &data);
+    Ok(data)
+}
+
 /// A blocking connection to the on-demand service.
 pub struct OnDemand {
     world: World,

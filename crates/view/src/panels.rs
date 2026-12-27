@@ -84,7 +84,7 @@ pub(crate) fn splits_private(game: &Game, assets: &lc_cache::Assets) -> bool {
 }
 
 /// Value of the varp that holds a client setting.
-pub(crate) fn setting(game: &Game, assets: &lc_cache::Assets, code: i32) -> i32 {
+pub fn setting(game: &Game, assets: &lc_cache::Assets, code: i32) -> i32 {
     let varp = assets.config.varps.iter().position(|v| v.clientcode == code);
     varp.and_then(|v| game.varps.get(v)).copied().unwrap_or(0)
 }

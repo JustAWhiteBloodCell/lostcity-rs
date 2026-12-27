@@ -16,6 +16,7 @@ mod view;
 
 pub use art::{Art, Missing};
 pub use input::{Button, Key};
+pub use panels::setting;
 pub use title::{Form, Title, starting};
 pub use view::{HEIGHT, View, WIDTH, noise};
 pub(crate) use local::Local;

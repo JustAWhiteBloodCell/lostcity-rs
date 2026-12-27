@@ -15,6 +15,7 @@ lc-script = { path = "crates/script" }
 lc-net = { path = "crates/net" }
 lc-render = { path = "crates/render" }
 lc-view = { path = "crates/view" }
+lc-sound = { path = "crates/sound" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
