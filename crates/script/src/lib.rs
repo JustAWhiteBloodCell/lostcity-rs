@@ -17,6 +17,7 @@ use index::{Kind, Pattern};
 use lc_client::{Event, Message, MessageKind, Session};
 use mlua::{ChunkMode, Function, HookTriggers, IntoLuaMulti, Lua, LuaOptions, StdLib, Table, VmState};
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
@@ -234,10 +235,12 @@ impl Bot {
     /// Returns whether the script goes on, and from which tick.
     fn call(&self, session: &mut Session, what: impl IntoLuaMulti) -> mlua::Result<(bool, u64)> {
         self.deadline.set(Instant::now() + PATIENCE);
-        let next = self.lua.scope(|scope| {
+        // A mistake in here must not end the other bots of the process.
+        let next = catch_unwind(AssertUnwindSafe(|| self.lua.scope(|scope| {
             self.lua.set_named_registry_value(SESSION, scope.create_any_userdata_ref_mut(session)?)?;
             self.handle.call(what)
-        })?;
+        })));
+        let next = next.unwrap_or_else(|_| Err(mlua::Error::runtime("a mistake in the client itself, see its output")))?;
         // Code in a coroutine of the script's own, which knows nothing of that.
         match self.late.take() {
             Some(why) => Err(mlua::Error::runtime(why)),
