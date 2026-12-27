@@ -91,7 +91,7 @@ fn player<'a>(p: &mut Painter<'a>, stage: &Stage, player: &'a Player, index: u16
     let icons = player.appearance.as_ref().map_or(0, |a| a.headicons);
     let hinted = index != SELF_INDEX && p.game.hint == Some(Hint::Player(index));
     if (icons != 0 || hinted)
-        && let Some(at) = stage.project(p.game, player.entity.fine, height + 15)
+        && let Some(at) = stage.project(p.game, player.entity.motion().fine, height + 15)
     {
         let mut above = 30;
         for i in (0..8).filter(|i| icons & 1 << i != 0) {
@@ -115,7 +115,7 @@ fn npc<'a>(p: &mut Painter<'a>, stage: &Stage, npc: &'a Npc, speech: &mut Vec<Sp
     let shown = p.assets.config.npcs.get(npc.kind as usize).and_then(|k| usize::try_from(k.headicon).ok());
     let hinted = p.game.hint == Some(Hint::Npc(npc.index)) && blink(p.cycle);
     if (shown.is_some() || hinted)
-        && let Some(at) = stage.project(p.game, npc.entity.fine, height + 15)
+        && let Some(at) = stage.project(p.game, npc.entity.motion().fine, height + 15)
     {
         if let Some(shown) = shown {
             icon(p, shown, at, 30);
@@ -128,22 +128,22 @@ fn npc<'a>(p: &mut Painter<'a>, stage: &Stage, npc: &'a Npc, speech: &mut Vec<Sp
 }
 
 fn body<'a>(p: &mut Painter<'a>, stage: &Stage, e: &'a Entity, height: i32, heard: bool, speech: &mut Vec<Speech<'a>>) {
-    if let Some(chat) = e.chat.as_deref().filter(|c| heard && c.until > p.cycle)
+    if let Some(chat) = e.motion().chat.as_deref().filter(|c| heard && c.until > p.cycle)
         && speech.len() < MAX_CHATS
-        && let Some((x, y)) = stage.project(p.game, e.fine, height)
+        && let Some((x, y)) = stage.project(p.game, e.motion().fine, height)
     {
         speech.push(Speech { chat, x, y, half_width: p.art.fonts[2].width(&chat.text) / 2 });
     }
     if e.combat_until > p.cycle
-        && let Some((x, y)) = stage.project(p.game, e.fine, height + 15)
+        && let Some((x, y)) = stage.project(p.game, e.motion().fine, height + 15)
     {
         let full = (e.health as i32 * 30 / (e.total_health as i32).max(1)).min(30);
         p.canvas.fill_rect(x - 15, y - 3, full, 5, GREEN);
         p.canvas.fill_rect(x - 15 + full, y - 3, 30 - full, 5, RED);
     }
-    for (hit, (dx, dy)) in e.hits.iter().zip([(0, 0), (0, -20), (-15, -10), (15, -10)]) {
+    for (hit, (dx, dy)) in e.motion().hits.iter().zip([(0, 0), (0, -20), (-15, -10), (15, -10)]) {
         if hit.until > p.cycle
-            && let Some((x, y)) = stage.project(p.game, e.fine, height / 2)
+            && let Some((x, y)) = stage.project(p.game, e.motion().fine, height / 2)
         {
             let (x, y, text) = (x + dx, y + dy, hit.damage.to_string());
             if let Some(mark) = p.art.hit_marks.get(hit.kind as usize) {

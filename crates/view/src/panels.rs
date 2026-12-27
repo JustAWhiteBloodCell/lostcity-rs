@@ -249,7 +249,7 @@ pub(crate) fn minimap(canvas: &mut Canvas, art: &Art, game: &Game, config: &lc_c
         compass(canvas);
         return;
     }
-    let (px, pz) = game.me.entity.fine;
+    let (px, pz) = game.me.entity.motion().fine;
     let (bx, bz) = game.base;
     let (mx, mz) = ((px - bx * 128) / 32, (pz - bz * 128) / 32);
     let rows = Some(&art.map_rows[..]);
@@ -275,7 +275,7 @@ pub(crate) fn minimap(canvas: &mut Canvas, art: &Art, game: &Game, config: &lc_c
     }
     for npc in &game.npcs {
         if config.npcs.get(npc.kind as usize).is_some_and(|k| k.minimap) {
-            dots.dot(npc_dot, fine(npc.entity.fine));
+            dots.dot(npc_dot, fine(npc.entity.motion().fine));
         }
     }
     let team = game.me.appearance.as_ref().map_or(0, |a| a.team);
@@ -285,12 +285,12 @@ pub(crate) fn minimap(canvas: &mut Canvas, art: &Art, game: &Game, config: &lc_c
             (0, _) | (_, 0) => game.friends.iter().any(|f| f.world != 0 && f.name == a.name),
             (own, other) => own == other,
         };
-        dots.dot(if friend { friend_dot } else { player_dot }, fine(player.entity.fine));
+        dots.dot(if friend { friend_dot } else { player_dot }, fine(player.entity.motion().fine));
     }
     if blink(cycle) {
         let at = match game.hint {
-            Some(Hint::Npc(i)) => game.npc(i).map(|n| fine(n.entity.fine)),
-            Some(Hint::Player(i)) => game.player(i).map(|p| fine(p.entity.fine)),
+            Some(Hint::Npc(i)) => game.npc(i).map(|n| fine(n.entity.motion().fine)),
+            Some(Hint::Player(i)) => game.player(i).map(|p| fine(p.entity.motion().fine)),
             Some(Hint::Tile { x, z, .. }) => Some(tile(x - bx, z - bz)),
             None => None,
         };

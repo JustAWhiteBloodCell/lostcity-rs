@@ -94,7 +94,7 @@ fn places(game: &Game) -> u64 {
     let mut hasher = DefaultHasher::new();
     let others = game.players.iter().map(|p| &p.entity).chain(game.npcs.iter().map(|n| &n.entity));
     for entity in others.chain([&game.me.entity]) {
-        entity.fine.hash(&mut hasher);
+        entity.motion().fine.hash(&mut hasher);
     }
     hasher.finish()
 }

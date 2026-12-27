@@ -355,15 +355,15 @@ impl Finder<'_> {
             match code >> 29 & 3 {
                 0 => {
                     let Some(player) = game.players.iter().find(|p| p.index == id) else { continue };
-                    if centred(player.entity.fine) {
-                        self.crowd(player.entity.fine, None, Some(id));
+                    if centred(player.entity.motion().fine) {
+                        self.crowd(player.entity.motion().fine, None, Some(id));
                     }
                     self.player(player);
                 }
                 1 => {
                     let Some(npc) = game.npc(id) else { continue };
-                    if npc.entity.size == 1 && centred(npc.entity.fine) {
-                        self.crowd(npc.entity.fine, Some(id), None);
+                    if npc.entity.size == 1 && centred(npc.entity.motion().fine) {
+                        self.crowd(npc.entity.motion().fine, Some(id), None);
                     }
                     self.npc(npc.kind, id);
                 }
@@ -388,10 +388,10 @@ impl Finder<'_> {
 
     /// Everyone else who stands at the same place, as only one of them is drawn.
     fn crowd(&mut self, at: (i32, i32), npc: Option<u16>, player: Option<u16>) {
-        for n in self.game.npcs.iter().filter(|n| n.entity.size == 1 && n.entity.fine == at && Some(n.index) != npc) {
+        for n in self.game.npcs.iter().filter(|n| n.entity.size == 1 && n.entity.motion().fine == at && Some(n.index) != npc) {
             self.npc(n.kind, n.index);
         }
-        for p in self.game.players.iter().filter(|p| p.entity.fine == at && Some(p.index) != player) {
+        for p in self.game.players.iter().filter(|p| p.entity.motion().fine == at && Some(p.index) != player) {
             self.player(p);
         }
     }

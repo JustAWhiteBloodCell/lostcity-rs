@@ -135,7 +135,7 @@ mod tests {
         for (i, v) in game.varps.iter_mut().enumerate() {
             *v = (i as i32).wrapping_mul(0x9e37_79b1u32 as i32);
         }
-        (game.me.entity.route[0].x, game.me.entity.route[0].z) = (3222, 3218);
+        game.me.entity.teleport(true, (3222, 3218), &assets.config);
         let appearance = Appearance {
             name: String::new(), gender: 0, headicons: 0, worn: [0; 12], transmog: None, colours: [0; 5],
             anims: Default::default(), combat_level: 88, skill_level: 0, team: 0,

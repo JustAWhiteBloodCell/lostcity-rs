@@ -239,8 +239,8 @@ impl Session {
 
     /// Starts or stops keeping up what only a renderer needs, at any time.
     pub fn set_animated(&mut self, animate: bool) {
-        if animate && !self.options.animate {
-            self.game.quietly().settle(self.now);
+        if animate != self.options.animate {
+            self.game.quietly().animate(animate, self.now, &self.assets.config);
         }
         self.options.animate = animate;
     }
@@ -307,6 +307,7 @@ impl Session {
             2 => {
                 let revision = self.game.loc_revision + 1;
                 *self.game = Game { loc_revision: revision, ..Game::new(&self.assets) };
+                self.game.quietly().animate(self.options.animate, self.now, &self.assets.config);
                 self.stage = Stage::Welcome;
             }
             15 => self.enter(now_ms),
@@ -481,7 +482,7 @@ mod tests {
         }
         session.set_animated(true);
         let me = &session.game.me.entity;
-        assert_eq!((me.tile(), me.fine, me.route_len), ((3203, 3200), (3203 * 128 + 64, 3200 * 128 + 64), 0));
+        assert_eq!((me.tile(), me.motion().fine, me.motion().route_len), ((3203, 3200), (3203 * 128 + 64, 3200 * 128 + 64), 0));
     }
 
     #[test]

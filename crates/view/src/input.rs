@@ -203,7 +203,7 @@ impl View {
         let (x, y, yaw) = (x - 73, y - 75, self.stage.camera.yaw);
         let (sin, cos) = (sin(yaw), cos(yaw));
         let (dx, dy) = ((y * sin + x * cos) >> 11, (y * cos - x * sin) >> 11);
-        let (px, pz) = game.me.entity.fine;
+        let (px, pz) = game.me.entity.motion().fine;
         session.walk_to((px + dx) >> 7, (pz - dy) >> 7, self.control);
     }
 

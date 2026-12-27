@@ -417,11 +417,13 @@ impl Game {
         changed
     }
 
-    /// Puts everyone where they are going, after time in which nobody animated them.
-    pub(crate) fn settle(&mut self, now: i64) {
-        let others = self.players.iter_mut().map(|p| &mut p.entity).chain(self.npcs.iter_mut().map(|n| &mut n.entity));
-        for entity in others.chain([&mut self.me.entity]) {
-            entity.settle(now);
+    /// Starts keeping what a renderer needs about everyone, or stops.
+    pub(crate) fn animate(&mut self, on: bool, now: i64, config: &Configs) {
+        for player in self.players.iter_mut().map(|p| &mut **p).chain([&mut self.me]) {
+            if on { player.animate(now) } else { player.entity.motion = None }
+        }
+        for npc in &mut self.npcs {
+            if on { npc.animate(now, config) } else { npc.entity.motion = None }
         }
     }
 

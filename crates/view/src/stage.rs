@@ -293,19 +293,19 @@ impl Stage {
         self.sources.clear();
         let (sizes, mobiles, sources) = (&self.sizes, &mut self.mobiles, &mut self.sources);
         let mut stand = |code: i32, e: &Entity, look: Look, still: bool, carried: Option<CarriedLoc>| {
-            let (x, z) = (e.fine.0 - base.0, e.fine.1 - base.1);
+            let (x, z) = (e.motion().fine.0 - base.0, e.motion().fine.1 - base.1);
             let motion = Motion {
                 anim: e.anim,
-                anim_frame: e.anim_frame,
-                anim_delay: e.anim_delay,
-                move_anim: e.move_anim,
-                move_anim_frame: e.move_anim_frame,
-                ready_anim: e.anims.ready,
+                anim_frame: e.motion().anim_frame,
+                anim_delay: e.motion().anim_delay,
+                move_anim: e.motion().move_anim,
+                move_anim_frame: e.motion().move_anim_frame,
+                ready_anim: e.motion().anims.ready,
             };
-            let spot = e.spotanim.filter(|s| s.frame != -1).map(|s| BodySpot { id: s.id, frame: s.frame, height: s.height });
-            let body = Body { look, motion, spot, carried, still, reaches: e.needs_forward_padding };
+            let spot = e.spotanim.as_deref().filter(|s| s.frame != -1).map(|s| BodySpot { id: s.id, frame: s.frame, height: s.height });
+            let body = Body { look, motion, spot, carried, still, reaches: e.motion().needs_forward_padding };
             let (height, extent) = sizes.get(&code).copied().unwrap_or((200, 1000));
-            mobiles.push(Mobile { x, y: ground(x, z), z, yaw: e.yaw, typecode: code, height, extent, ..Mobile::new(MobileKind::Body(body)) });
+            mobiles.push(Mobile { x, y: ground(x, z), z, yaw: e.motion().yaw, typecode: code, height, extent, ..Mobile::new(MobileKind::Body(body)) });
             sources.push(Source::Body(code));
         };
         let look = |a: &Appearance| match a.transmog {
@@ -329,7 +329,7 @@ impl Stage {
                 angle: c.angle,
                 corners: [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(dx, dz)| world.relief.heights.get(level, x + dx, z + dz)),
                 at: [fx, ground(fx, fz), fz],
-                facing: p.entity.dst_yaw,
+                facing: p.entity.motion().dst_yaw,
                 min_tile: local(c.min),
                 max_tile: local(c.max),
             })
@@ -349,7 +349,7 @@ impl Stage {
         for p in &game.players {
             if let Some(a) = &p.appearance {
                 let carried = carried(p);
-                let still = crowd && p.entity.move_anim == p.entity.anims.ready && carried.is_none();
+                let still = crowd && p.entity.motion().move_anim == p.entity.motion().anims.ready && carried.is_none();
                 stand(player_code(p.index), &p.entity, look(a), still, carried);
             }
         }
@@ -379,8 +379,8 @@ impl Stage {
                 player => Some(Target::Player((-player - 1) as u16)),
             };
             let fine = target.and_then(|t| match t {
-                Target::Npc(i) => game.npc(i).map(|n| n.entity.fine),
-                Target::Player(i) => game.player(i).map(|p| p.entity.fine),
+                Target::Npc(i) => game.npc(i).map(|n| n.entity.motion().fine),
+                Target::Player(i) => game.player(i).map(|p| p.entity.motion().fine),
             });
             if let Some((x, z)) = fine.map(|f| (f.0 - base.0, f.1 - base.1)).filter(|p| (0..13312).contains(&p.0) && (0..13312).contains(&p.1)) {
                 flight.aim(p, tile(p.from, p.start_height), [x, ground(x, z) - p.end_height, z], now);

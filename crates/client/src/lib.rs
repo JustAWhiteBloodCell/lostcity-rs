@@ -14,7 +14,7 @@ mod session;
 mod ui;
 mod watched;
 
-pub use entity::{COLOURS as DESIGN_COLOURS, Anims, Appearance, Carried, Chat, Entity, ExactMove, Hit, Npc, Player, Spotanim, Step, Target};
+pub use entity::{COLOURS as DESIGN_COLOURS, Anims, Appearance, Carried, Chat, Entity, ExactMove, Hit, Motion, Npc, Player, Spotanim, Step, Target};
 pub use event::{Event, LoginError, Message, MessageKind, ProtocolError};
 pub use actions::{Design, Verb};
 pub use game::{Camera, CameraTarget, Friend, Game, GroundItem, Hint, LocChange, LocMotion, MapAnim, PlacedLoc, Projectile, Stat, Welcome};

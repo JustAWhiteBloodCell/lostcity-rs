@@ -507,7 +507,7 @@ impl Session {
             let mut player = match gone.iter().position(|p| p.index == index) {
                 Some(i) => gone.swap_remove(i),
                 None => {
-                    let mut player = Box::new(Player { index, ..Player::default() });
+                    let mut player = Box::new(Player::new(index, self.options.animate));
                     if let Some(a) = g.appearances.get(&index) {
                         player.set_appearance(a.clone());
                     }
@@ -573,7 +573,10 @@ impl Session {
             player.entity.hit(r, now);
         }
         if mask & 0x20 != 0 {
-            player.entity.face_square = (r.g2() as u16, r.g2() as u16);
+            let square = (r.g2() as u16, r.g2() as u16);
+            if let Some(m) = &mut player.entity.motion {
+                m.face_square = square;
+            }
         }
         // Both kinds of speech in one update are possible, so report the first before the second.
         if mask & 0x40 != 0 {
@@ -598,8 +601,11 @@ impl Session {
             let mut tile = || ((base.0 + r.g1()) as u16, (base.1 + r.g1()) as u16);
             let (from, to) = (tile(), tile());
             let (reach_from, reach_to) = (now + r.g2() as i64, now + r.g2() as i64);
-            player.entity.exact = Some(Box::new(ExactMove { from, to, reach_from, reach_to, facing: r.g1() as u8 }));
-            player.entity.abort_route();
+            let facing = r.g1() as u8;
+            if let Some(m) = &mut player.entity.motion {
+                m.exact = Some(Box::new(ExactMove { from, to, reach_from, reach_to, facing }));
+                m.abort_route();
+            }
         }
         if mask & 0x400 != 0 {
             player.entity.hit(r, now);
@@ -627,7 +633,7 @@ impl Session {
             }
             let mut npc = match gone.iter().position(|n| n.index == index) {
                 Some(i) => gone.swap_remove(i),
-                None => Box::new(Npc { index, ..Npc::default() }),
+                None => Box::new(Npc::new(index, self.options.animate)),
             };
             if !npc.set_kind(r.gbit(11), config) {
                 return Err("unknown npc type");
@@ -669,7 +675,10 @@ impl Session {
                 e.set_spotanim(r, now);
             }
             if mask & 0x80 != 0 {
-                e.face_square = (r.g2() as u16, r.g2() as u16);
+                let square = (r.g2() as u16, r.g2() as u16);
+                if let Some(m) = &mut e.motion {
+                    m.face_square = square;
+                }
             }
         }
         g.npcs = npcs;

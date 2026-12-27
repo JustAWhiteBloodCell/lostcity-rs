@@ -129,7 +129,7 @@ impl Camera {
     }
 
     fn follow(&mut self, game: &Game, relief: &Relief) {
-        let (x, z) = game.me.entity.fine;
+        let (x, z) = game.me.entity.motion().fine;
         let trail = |from: i32, to: i32| from + (to - from) / 16;
         self.focus = if (self.focus.0 - x).abs() > 500 || (self.focus.1 - z).abs() > 500 { (x, z) } else { (trail(self.focus.0, x), trail(self.focus.1, z)) };
 
@@ -185,7 +185,7 @@ impl Camera {
     /// Where to draw the scene from now, and the highest level to draw.
     pub fn eye(&mut self, game: &Game, relief: &Relief, random: &mut dyn FnMut() -> f64) -> (Eye, u8) {
         let (bx, bz) = game.base;
-        let me = (game.me.entity.fine.0 - bx * 128, game.me.entity.fine.1 - bz * 128);
+        let me = (game.me.entity.motion().fine.0 - bx * 128, game.me.entity.motion().fine.1 - bz * 128);
         let top = if game.camera.cinematic {
             let [x, y, z] = self.eye.at;
             let open = relief.height_at(x, z, game.level) - y >= 800;
