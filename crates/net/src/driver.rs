@@ -159,6 +159,11 @@ impl Driver {
         Some(&mut self.connections.get_mut(id.0)?.as_mut()?.session)
     }
 
+    /// Cuts the connection as if the network had failed, to exercise recovery.
+    pub fn disconnect(&mut self, id: SessionId) {
+        self.lost(id.0, "disconnected");
+    }
+
     pub fn link(&self, id: SessionId) -> Option<&Link> {
         Some(&self.connections.get(id.0)?.as_ref()?.link)
     }

@@ -6,7 +6,7 @@ use crate::{
     find_route,
     prot::client::*,
 };
-use lc_cache::interface::Button;
+use lc_cache::interface::{Button, Kind};
 use lc_io::text;
 
 /// How to interact with something.
@@ -246,6 +246,28 @@ impl Session {
     pub fn resume_chat(&mut self) -> bool {
         let button = self.game.ui.chat.and_then(|root| self.find_component(root, &|c| c.button == Button::Continue));
         button.is_some_and(|b| self.resume(b))
+    }
+
+    /// Text of a component as it is now, if it is a text.
+    pub fn text(&self, component: u16) -> Option<&str> {
+        let changed = self.game.ui.overrides.get(&component).and_then(|o| o.text.as_deref());
+        changed.or_else(|| match &self.assets.interfaces.get(component)?.kind {
+            Kind::Text { text, .. } => Some(text),
+            _ => None,
+        })
+    }
+
+    /// The texts in the open dialogue, with the component and button type of each.
+    pub fn dialogue(&self) -> Vec<(u16, Button, &str)> {
+        let Some(root) = self.game.ui.chat else { return Vec::new() };
+        let inside = self.assets.interfaces.iter().filter(|(_, c)| c.layer == root);
+        inside.filter_map(|(id, c)| Some((id, c.button, self.text(id)?))).filter(|t| !t.2.is_empty()).collect()
+    }
+
+    /// Picks an answer in the open dialogue by its text. Returns false if it is not offered.
+    pub fn choose(&mut self, answer: &str) -> bool {
+        let found = self.dialogue().iter().find(|t| t.1 != Button::None && t.2 == answer).map(|t| t.0);
+        found.is_some_and(|id| self.click(id))
     }
 
     /// First component inside `root` (included) that satisfies a condition, in drawing order.
