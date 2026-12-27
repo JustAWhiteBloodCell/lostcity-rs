@@ -1,10 +1,13 @@
 //! What scripts are given to see and do, in its simplest form. The prelude makes the rest from it.
 
-use crate::{Data, Ids, Kind, Pattern, SESSION, Shared};
-use lc_cache::{Assets, CollisionMap};
+use crate::{
+    Data, Kind, Pattern, SESSION, Shared,
+    bus::Inbox,
+    index::{Choice, Query, is_shown},
+};
+use lc_cache::{CollisionMap, config::ObjType};
 use lc_client::{Entity, Game, Goal, Item, Reach, Session, Verb};
 use mlua::{AnyUserData, Error, FromLua, FromLuaMulti, IntoLuaMulti, Lua, Result, Table, Value};
-use regex_lite::Regex;
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -24,14 +27,38 @@ fn with<R>(lua: &Lua, act: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> 
     lua.named_registry_value::<AnyUserData>(SESSION)?.borrow_mut_scoped(act)?
 }
 
-type Name = Option<Pattern>;
+/// The searches of a bot. The prelude knows them by their place here.
+#[derive(Default)]
+struct Queries(Vec<Query>);
 
-/// The prelude passes text, whether case matters, and whether it is literal.
-impl FromLua for Pattern {
-    fn from_lua(value: Value, lua: &Lua) -> Result<Self> {
-        let table = Table::from_lua(value, lua)?;
-        Ok(Pattern { text: table.get(1)?, exact_case: table.get(2)?, literal: table.get(3)? })
+type Name = (Option<String>, bool);
+
+fn pattern((text, exact_case): Name) -> Option<Pattern> {
+    text.map(|text| Pattern { text, exact_case, literal: false })
+}
+
+fn query(lua: &Lua, s: &mut Session, (kind, name, case, option, option_case): (String, Option<String>, bool, Value, bool)) -> Result<usize> {
+    let kind = match kind.as_str() {
+        "locs" => Kind::Loc,
+        "npcs" => Kind::Npc,
+        _ => Kind::Obj,
+    };
+    let option = match option {
+        Value::Nil => Choice::Any,
+        Value::Integer(n) => Choice::Number(usize::try_from(n).unwrap_or(0)),
+        text => pattern((Some(String::from_lua(text, lua)?), option_case)).map_or(Choice::Any, Choice::Named),
+    };
+    let query = shared(lua)?.query(&s.assets().config, kind, pattern((name, case)), &option).map_err(Error::runtime)?;
+    if lua.app_data_ref::<Queries>().is_none() {
+        lua.set_app_data(Queries::default());
     }
+    let mut queries = lua.app_data_mut::<Queries>().ok_or_else(|| Error::runtime("no searches"))?;
+    queries.0.push(query);
+    Ok(queries.0.len() - 1)
+}
+
+fn known(lua: &Lua, query: usize) -> Result<Query> {
+    lua.app_data_ref::<Queries>().and_then(|q| q.0.get(query).cloned()).ok_or_else(|| Error::runtime("no such search"))
 }
 
 /// What to do to a target: which kind of thing, and its number.
@@ -48,21 +75,11 @@ fn shared(lua: &Lua) -> Result<Rc<Shared>> {
     lua.app_data_ref::<Rc<Shared>>().map(|s| s.clone()).ok_or_else(|| Error::runtime("no indexes"))
 }
 
-/// Types that are asked for. `None` for all.
-fn wanted(lua: &Lua, assets: &Assets, kind: Kind, name: Name) -> Result<Option<Ids>> {
-    let Some(pattern) = name else { return Ok(None) };
-    shared(lua)?.matching(&assets.config, kind, &pattern).map(Some).map_err(Error::runtime)
-}
-
-fn is_wanted(ids: &Option<Ids>, id: u16) -> bool {
-    ids.as_ref().is_none_or(|ids| ids.binary_search(&id).is_ok())
-}
-
 /// Options that a type offers, with the numbers they are used by.
 fn options(lua: &Lua, ops: &[Option<Box<str>>]) -> Result<Table> {
     let list = lua.create_table()?;
     for (op, i) in ops.iter().zip(1..) {
-        if let Some(text) = op.as_deref().filter(|t| !t.eq_ignore_ascii_case("hidden")) {
+        if let Some(text) = op.as_deref().filter(|t| is_shown(t)) {
             let option = lua.create_table()?;
             option.set("text", text)?;
             option.set("opIndex", i)?;
@@ -119,78 +136,59 @@ struct Found<'a, T> {
     goal: Goal,
 }
 
-/// What a search wants: everything, or the best that has an option and maybe has to be reachable.
-struct Wish {
-    one: bool,
-    reachable: bool,
-    option: Option<Either>,
-}
-
-enum Either {
-    Number(usize),
-    Name(Rc<Regex>, Option<Rc<Regex>>),
-}
-
-impl FromLua for Wish {
-    fn from_lua(value: Value, lua: &Lua) -> Result<Self> {
-        let Value::Table(table) = value else { return Ok(Wish { one: false, reachable: false, option: None }) };
-        let shared = shared(lua)?;
-        let regex = |p: Pattern| shared.regex(&p).map_err(Error::runtime);
-        let option = match table.get("option")? {
-            Value::Nil => None,
-            Value::Integer(n) => Some(Either::Number(usize::try_from(n).unwrap_or(0))),
-            value => {
-                let pattern = Pattern::from_lua(value, lua)?;
-                let literal = pattern.literally().map(regex).transpose()?;
-                Some(Either::Name(regex(pattern)?, literal))
-            }
-        };
-        Ok(Wish { one: true, reachable: table.get("reachable")?, option })
+/// Makes tables, nearest first. Or, given whether it has to be reachable, just that of the best: with
+/// the shortest name, then one that can be reached, then the nearest. Nothing if none are found.
+fn grant<'a, T>(lua: &Lua, game: &Game, found: impl Iterator<Item = Found<'a, T>>, one: Option<bool>, describe: impl Fn(&Table, &T) -> Result<()>) -> Result<Value> {
+    let mut found = found.peekable();
+    if found.peek().is_none() {
+        return Ok(Value::Nil);
     }
-}
-
-impl Wish {
-    fn offers(&self, ops: &[Option<Box<str>>]) -> bool {
-        let shown = |op: &Option<Box<str>>| op.as_deref().is_some_and(|t| !t.eq_ignore_ascii_case("hidden"));
-        match &self.option {
-            None => true,
-            Some(Either::Number(n)) => n.checked_sub(1).and_then(|i| ops.get(i)).is_some_and(shown),
-            Some(Either::Name(regex, literal)) => {
-                ops.iter().filter(|op| shown(op)).filter_map(|op| op.as_deref()).any(|t| regex.is_match(t) || literal.as_ref().is_some_and(|l| l.is_match(t)))
-            }
+    let survey = Surveyor::of(lua, game);
+    let make = |f: &Found<T>, reachable: bool| {
+        let table = lua.create_table_with_capacity(0, 20)?;
+        table.raw_set("name", f.name)?;
+        table.raw_set("x", f.tile.0)?;
+        table.raw_set("z", f.tile.1)?;
+        table.raw_set("distance", survey.distance(f.tile))?;
+        table.raw_set("reachable", reachable)?;
+        table.raw_set("optionsWithIndex", options(lua, f.ops)?)?;
+        describe(&table, &f.thing)?;
+        Ok::<_, Error>(table)
+    };
+    let Some(must_reach) = one else {
+        let mut all: Vec<_> = found.collect();
+        all.sort_by_key(|f| (survey.distance(f.tile), f.tile));
+        let list = lua.create_table_with_capacity(all.len(), 0)?;
+        for f in &all {
+            list.raw_push(make(f, survey.reaches(f.tile, f.goal))?)?;
+        }
+        return Ok(Value::Table(list));
+    };
+    // Only what beats the best so far is worth a look at whether it can be reached.
+    let (mut near, mut any) = (None, None);
+    for f in found {
+        let rank = (f.name.chars().count(), survey.distance(f.tile), f.tile);
+        let beats = |best: &Option<(_, Found<T>)>| best.as_ref().is_none_or(|(b, _)| rank < *b);
+        if beats(&near) && survey.reaches(f.tile, f.goal) {
+            near = Some((rank, f));
+        } else if near.is_none() && beats(&any) {
+            any = Some((rank, f));
         }
     }
+    let reachable = near.is_some();
+    near.or(any.filter(|_| !must_reach)).map_or(Ok(Value::Nil), |(_, f)| make(&f, reachable).map(Value::Table))
+}
 
-    /// Makes tables, nearest first, or just that of the best: with the shortest name, then one that
-    /// can be reached, then the nearest.
-    fn grant<T>(&self, lua: &Lua, game: &Game, mut found: Vec<Found<T>>, describe: impl Fn(&Table, &T) -> Result<()>) -> Result<Value> {
-        let survey = Surveyor::of(lua, game);
-        let make = |f: &Found<T>, reachable: bool| {
-            let table = lua.create_table_with_capacity(0, 20)?;
-            table.raw_set("name", f.name)?;
-            table.raw_set("x", f.tile.0)?;
-            table.raw_set("z", f.tile.1)?;
-            table.raw_set("distance", survey.distance(f.tile))?;
-            table.raw_set("reachable", reachable)?;
-            table.raw_set("optionsWithIndex", options(lua, f.ops)?)?;
-            describe(&table, &f.thing)?;
-            Ok::<_, Error>(table)
-        };
-        if !self.one {
-            found.sort_by_key(|f| survey.distance(f.tile));
-            let list = lua.create_table_with_capacity(found.len(), 0)?;
-            for f in &found {
-                list.raw_push(make(f, survey.reaches(f.tile, f.goal))?)?;
-            }
-            return Ok(Value::Table(list));
-        }
-        found.retain(|f| self.offers(f.ops));
-        found.sort_by_key(|f| (f.name.chars().count(), survey.distance(f.tile)));
-        let reachable = found.iter().find(|f| survey.reaches(f.tile, f.goal));
-        let best = reachable.or(found.first().filter(|_| !self.reachable));
-        best.map_or(Ok(Value::Nil), |f| make(f, reachable.is_some()).map(Value::Table))
+/// Looks for what a query names, and if there is nothing for what it literally names.
+fn seek(query: Query, look: impl Fn(&[u16]) -> Result<Value>) -> Result<Value> {
+    match (look(&query.ids)?, &query.literal) {
+        (Value::Nil, Some(ids)) => look(ids),
+        (found, _) => Ok(found),
     }
 }
+
+/// A search by its number, and what [`grant`] needs to know.
+type Search = (usize, Option<bool>);
 
 const NEXT_TO: Goal = Goal::Beside { width: 1, length: 1, blocked_sides: 0 };
 
@@ -204,29 +202,31 @@ fn describe(table: &Table, e: &Entity, now: i64) -> Result<()> {
     table.set("spotanimId", e.spotanim.as_ref().map_or(-1, |s| s.id as i32))
 }
 
-fn npcs(lua: &Lua, s: &mut Session, (name, wish): (Name, Wish)) -> Result<Value> {
-    let (ids, game, config) = (wanted(lua, s.assets(), Kind::Npc, name)?, s.game(), &s.assets().config);
-    let found = game.npcs.iter().filter(|n| is_wanted(&ids, n.kind)).filter_map(|npc| {
-        let kind = config.npcs.get(npc.kind as usize)?;
-        Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: npc.entity.tile(), goal: NEXT_TO, thing: (npc, kind) })
-    });
-    wish.grant(lua, game, found.collect(), |table, (npc, kind)| {
-        table.raw_set("kind", "npc")?;
-        table.raw_set("id", npc.kind)?;
-        table.raw_set("index", npc.index)?;
-        table.raw_set("combatLevel", kind.vislevel.max(0))?;
-        table.raw_set("size", kind.size)?;
-        describe(table, &npc.entity, s.cycle())
+fn npcs(lua: &Lua, s: &mut Session, (query, one): Search) -> Result<Value> {
+    let (game, config) = (s.game(), &s.assets().config);
+    seek(known(lua, query)?, |ids| {
+        let found = game.npcs.iter().filter(|n| ids.binary_search(&n.kind).is_ok()).filter_map(|npc| {
+            let kind = config.npcs.get(npc.kind as usize)?;
+            Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: npc.entity.tile(), goal: NEXT_TO, thing: (npc, kind) })
+        });
+        grant(lua, game, found, one, |table, (npc, kind)| {
+            table.raw_set("kind", "npc")?;
+            table.raw_set("id", npc.kind)?;
+            table.raw_set("index", npc.index)?;
+            table.raw_set("combatLevel", kind.vislevel.max(0))?;
+            table.raw_set("size", kind.size)?;
+            describe(table, &npc.entity, s.cycle())
+        })
     })
 }
 
-fn players(lua: &Lua, s: &mut Session, wish: Wish) -> Result<Value> {
+fn players(lua: &Lua, s: &mut Session, (): ()) -> Result<Value> {
     let game = s.game();
     let found = game.players.iter().filter_map(|p| {
         let looks = p.appearance.as_deref()?;
         Some(Found { name: &looks.name, ops: &[], tile: p.entity.tile(), goal: NEXT_TO, thing: (p, looks) })
     });
-    wish.grant(lua, game, found.collect(), |table, (player, looks)| {
+    grant(lua, game, found, None, |table, (player, looks)| {
         table.raw_set("kind", "player")?;
         table.raw_set("index", player.index)?;
         table.raw_set("combatLevel", looks.combat_level)?;
@@ -235,51 +235,77 @@ fn players(lua: &Lua, s: &mut Session, wish: Wish) -> Result<Value> {
     })
 }
 
-fn locs(lua: &Lua, s: &mut Session, (name, wish): (Name, Wish)) -> Result<Value> {
-    let (game, assets) = (s.game(), s.assets());
-    let config = &assets.config;
-    // Without a pattern, everything that has a name.
-    let name = name.unwrap_or(Pattern { text: String::new(), exact_case: false, literal: false });
-    let ids = wanted(lua, assets, Kind::Loc, Some(name))?.unwrap_or_default();
-    let found = shared(lua)?.find_locs(game, config, &ids).into_iter().filter_map(|(loc, shown)| {
-        let (own, kind) = (config.locs.get(loc.id as usize)?, config.locs.get(shown as usize)?);
-        Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: (loc.x, loc.z), goal: Goal::of_loc(own, loc.shape, loc.angle), thing: loc })
-    });
-    wish.grant(lua, game, found.collect(), |table, loc| {
-        table.raw_set("id", loc.id)?;
-        table.raw_set("level", loc.level)?;
-        table.raw_set("shape", loc.shape)?;
-        table.raw_set("angle", loc.angle)
+fn locs(lua: &Lua, s: &mut Session, (query, one): Search) -> Result<Value> {
+    let (game, config, shared) = (s.game(), &s.assets().config, shared(lua)?);
+    seek(known(lua, query)?, |ids| {
+        let found = shared.find_locs(game, config, ids).into_iter().filter_map(|(loc, shown)| {
+            let (own, kind) = (config.locs.get(loc.id as usize)?, config.locs.get(shown as usize)?);
+            Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: (loc.x, loc.z), goal: Goal::of_loc(own, loc.shape, loc.angle), thing: loc })
+        });
+        grant(lua, game, found, one, |table, loc| {
+            table.raw_set("id", loc.id)?;
+            table.raw_set("level", loc.level)?;
+            table.raw_set("shape", loc.shape)?;
+            table.raw_set("angle", loc.angle)
+        })
     })
 }
 
-fn ground_items(lua: &Lua, s: &mut Session, (name, wish): (Name, Wish)) -> Result<Value> {
-    let (ids, game, config) = (wanted(lua, s.assets(), Kind::Obj, name)?, s.game(), &s.assets().config);
-    let here = game.ground_items.iter().filter(|i| i.level == game.level && is_wanted(&ids, i.id));
-    let found = here.filter_map(|item| {
-        let kind = config.objs.get(item.id as usize)?;
-        Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: (item.x, item.z), goal: Goal::Tile, thing: item })
-    });
-    wish.grant(lua, game, found.collect(), |table, item| {
-        table.raw_set("id", item.id)?;
-        table.raw_set("count", item.count)
+fn ground_items(lua: &Lua, s: &mut Session, (query, one): Search) -> Result<Value> {
+    let (game, config) = (s.game(), &s.assets().config);
+    seek(known(lua, query)?, |ids| {
+        let here = game.ground_items.iter().filter(|i| i.level == game.level && ids.binary_search(&i.id).is_ok());
+        let found = here.filter_map(|item| {
+            let kind = config.objs.get(item.id as usize)?;
+            Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: (item.x, item.z), goal: Goal::Tile, thing: item })
+        });
+        grant(lua, game, found, one, |table, item| {
+            table.raw_set("id", item.id)?;
+            table.raw_set("count", item.count)
+        })
     })
+}
+
+/// Items in a component, with their slots and types.
+fn held(s: &Session, component: u16) -> impl Iterator<Item = (usize, Item, &ObjType)> {
+    let slots = s.game().ui.inventory(component).iter().enumerate();
+    slots.filter_map(|(slot, item)| Some((slot, (*item)?, s.assets().config.objs.get(item.as_ref()?.id as usize)?)))
+}
+
+fn item_table(lua: &Lua, (slot, item, kind): (usize, Item, &ObjType)) -> Result<Table> {
+    let table = lua.create_table_with_capacity(0, 5)?;
+    table.raw_set("slot", slot)?;
+    table.raw_set("id", item.id)?;
+    table.raw_set("name", kind.name.as_deref())?;
+    table.raw_set("count", item.count)?;
+    table.raw_set("optionsWithIndex", options(lua, &kind.iop)?)?;
+    Ok(table)
 }
 
 fn items(lua: &Lua, s: &mut Session, component: u16) -> Result<Table> {
-    let (list, config) = (lua.create_table()?, &s.assets().config);
-    for (slot, item) in s.game().ui.inventory(component).iter().enumerate() {
-        let Some(Item { id, count }) = *item else { continue };
-        let Some(kind) = config.objs.get(id as usize) else { continue };
-        let table = lua.create_table()?;
-        table.set("slot", slot)?;
-        table.set("id", id)?;
-        table.set("name", kind.name.as_deref())?;
-        table.set("count", count)?;
-        table.set("optionsWithIndex", options(lua, &kind.iop)?)?;
-        list.push(table)?;
+    let list = lua.create_table()?;
+    for item in held(s, component) {
+        list.raw_push(item_table(lua, item)?)?;
     }
     Ok(list)
+}
+
+/// Items that a query names, and if there are none those that it literally names.
+fn chosen<'a>(lua: &Lua, s: &'a Session, component: u16, query: usize) -> Result<impl Iterator<Item = (usize, Item, &'a ObjType)>> {
+    let Query { ids, literal } = known(lua, query)?;
+    let any = |ids: &[u16]| held(s, component).any(|(_, item, _)| ids.binary_search(&item.id).is_ok());
+    let ids = literal.filter(|_| !any(&ids)).unwrap_or(ids);
+    Ok(held(s, component).filter(move |(_, item, _)| ids.binary_search(&item.id).is_ok()))
+}
+
+/// The one with the shortest name.
+fn item(lua: &Lua, s: &mut Session, (component, query): (u16, usize)) -> Result<Option<Table>> {
+    let best = chosen(lua, s, component, query)?.min_by_key(|(_, _, kind)| kind.name.as_deref().map(|n| n.chars().count()));
+    best.map(|item| item_table(lua, item)).transpose()
+}
+
+fn tally(lua: &Lua, s: &mut Session, (component, query): (u16, usize)) -> Result<i64> {
+    Ok(chosen(lua, s, component, query)?.map(|(_, item, _)| item.count as i64).sum())
 }
 
 fn player(lua: &Lua, s: &mut Session, (): ()) -> Result<Table> {
@@ -311,6 +337,13 @@ fn skills(lua: &Lua, s: &mut Session, (): ()) -> Result<Table> {
         list.push(table)?;
     }
     Ok(list)
+}
+
+/// Level, level without boosts and experience.
+fn skill(_: &Lua, s: &mut Session, name: String) -> Result<(Option<i64>, Option<i64>, Option<i64>)> {
+    let place = SKILLS.iter().position(|n| n.eq_ignore_ascii_case(&name));
+    let stat = place.and_then(|i| s.game().stats.get(i));
+    Ok((stat.map(|s| s.level.into()), stat.map(|s| s.base.into()), stat.map(|s| s.xp.into())))
 }
 
 /// What the dialogue says, and what can be answered.
@@ -365,7 +398,7 @@ fn verb(s: &Session, Doing(kind, number): Doing) -> Option<Verb> {
 }
 
 /// Makes the table of functions.
-pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str) -> Result<Table> {
+pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Result<Table> {
     let table = lua.create_table()?;
     fn add<A: FromLuaMulti, R: IntoLuaMulti>(lua: &Lua, table: &Table, name: &str, act: impl Fn(&Lua, &mut Session, A) -> Result<R> + 'static) -> Result<()> {
         table.set(name, lua.create_function(move |lua, args: A| with(lua, |s| act(lua, s, args)))?)
@@ -375,10 +408,16 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str) -> Result<Table> {
     add(lua, t, "players", players)?;
     add(lua, t, "locs", locs)?;
     add(lua, t, "groundItems", ground_items)?;
+    add(lua, t, "query", query)?;
     add(lua, t, "items", items)?;
+    add(lua, t, "item", item)?;
+    add(lua, t, "tally", tally)?;
     add(lua, t, "player", player)?;
+    add(lua, t, "moving", |_, s, (): ()| Ok(s.game().destination.is_some()))?;
     add(lua, t, "skills", skills)?;
+    add(lua, t, "skill", skill)?;
     add(lua, t, "dialog", dialog)?;
+    add(lua, t, "isTalking", |_, s, (): ()| Ok(s.game().ui.chat.is_some()))?;
     add(lua, t, "walk", walk)?;
     add(lua, t, "useNpc", |_, s, (index, doing): (u16, Doing)| Ok(verb(s, doing).is_some_and(|v| s.game().npc(index).is_some() && { s.use_npc(index, v); true })))?;
     add(lua, t, "usePlayer", |_, s, (index, doing): (u16, Doing)| {
@@ -410,18 +449,20 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str) -> Result<Table> {
     table.set("name", name)?;
     let s = shared.clone();
     table.set("bots", lua.create_function(move |_, (): ()| Ok(s.bus.names()))?)?;
-    let (s, me) = (shared.clone(), own.clone());
-    table.set("send", lua.create_function(move |_, (to, data): (Option<String>, Data)| Ok(s.bus.send(&me, to.as_deref(), &data)))?)?;
     let (s, me) = (shared.clone(), own);
+    table.set("send", lua.create_function(move |_, (to, data): (Option<String>, Data)| Ok(s.bus.send(&me, to.as_deref(), &data)))?)?;
     table.set("mail", lua.create_function(move |lua, (): ()| {
+        if inbox.borrow().is_empty() {
+            return Ok(None);
+        }
         let list = lua.create_table()?;
-        for (from, message) in s.bus.collect(&me) {
+        for (from, message) in inbox.take() {
             let mail = lua.create_table()?;
             mail.set("from", &*from)?;
             mail.set("message", message)?;
             list.push(mail)?;
         }
-        Ok(list)
+        Ok(Some(list))
     })?)?;
     let s = shared.clone();
     table.set("get", lua.create_function(move |_, key: String| Ok(s.bus.get(&key)))?)?;
@@ -436,9 +477,11 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str) -> Result<Table> {
     })?)?;
     table.set("traceback", lua.create_function(|lua, text: String| lua.traceback(Some(&text), 1))?)?;
     // Whether a name matches, for what has no index.
-    table.set("matches", lua.create_function(|lua, (name, pattern): (String, Pattern)| {
-        Ok(self::shared(lua)?.regex(&pattern).map_err(Error::runtime)?.is_match(&name))
+    table.set("matches", lua.create_function(|lua, (name, text, exact_case): (String, String, bool)| {
+        self::shared(lua)?.matches(&Pattern { text, exact_case, literal: false }, &name).map_err(Error::runtime)
     })?)?;
+    // Searches take little, but a script could make up new ones forever.
+    table.set("forget", lua.create_function(|lua, (): ()| Ok(lua.remove_app_data::<Queries>().is_some()))?)?;
     table.set("BACKPACK", BACKPACK)?;
     table.set("WORN", WORN)?;
     Ok(table)

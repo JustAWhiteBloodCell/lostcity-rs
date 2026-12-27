@@ -1,5 +1,10 @@
 //! Which tiles block movement and sight, for one level of a build area.
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+};
+
 /// Width and length of a build area in tiles.
 pub const SIZE: usize = 104;
 
@@ -27,48 +32,101 @@ const fn entering(side: u32) -> u32 {
     BLOCKED | wall(side) | if side & 1 == 0 { wall(side + 7) | wall(side + 1) } else { 0 }
 }
 
-#[derive(Clone)]
-pub struct CollisionMap {
-    flags: [u32; SIZE * SIZE],
+/// Which steps can be taken, as a bit for each tile of a column from south to north. That lets a whole
+/// column take a step at once.
+pub struct Steps {
+    /// By direction and column.
+    open: [[u128; SIZE]; 8],
 }
 
-impl Default for CollisionMap {
-    fn default() -> Self {
-        let mut flags = [0; SIZE * SIZE];
-        for i in 0..SIZE {
-            for edge in [i, (SIZE - 1) * SIZE + i, i * SIZE, i * SIZE + SIZE - 1] {
-                flags[edge] = BOUNDS;
+impl Steps {
+    fn new(flags: &[u32; SIZE * SIZE]) -> Box<Self> {
+        let mut closed = [[0u128; SIZE]; 8];
+        for (x, column) in flags.as_chunks::<SIZE>().0.iter().enumerate() {
+            for (dir, closed) in closed.iter_mut().enumerate() {
+                let flags = entering(dir as u32 + 4);
+                closed[x] = column.iter().rev().fold(0, |bits, f| bits << 1 | (f & flags != 0) as u128);
             }
         }
-        CollisionMap { flags }
+        const ALL: u128 = (1 << SIZE) - 1;
+        let mut open = [[0; SIZE]; 8];
+        for (dir, open) in open.iter_mut().enumerate() {
+            let (dx, dz) = OFFSETS[dir];
+            // What a tile sees when it looks at the one north or south of it. Outside, all is closed.
+            let ahead = |bits: u128| match dz { 1 => bits >> 1 | 1 << (SIZE - 1), -1 => bits << 1 & ALL | 1, _ => bits };
+            for (x, open) in open.iter_mut().enumerate() {
+                let Some(to) = x.checked_add_signed(dx as isize).filter(|&to| to < SIZE) else { continue };
+                let mut shut = ahead(closed[dir][to]);
+                if dir % 2 == 0 {
+                    let (across, along) = (if dx < 0 { WEST } else { EAST }, if dz < 0 { SOUTH } else { NORTH });
+                    shut |= closed[across as usize][to] | ahead(closed[along as usize][x]);
+                }
+                *open = !shut & ALL;
+            }
+        }
+        Box::new(Steps { open })
+    }
+
+    /// The same as [`CollisionMap::can_step`], for tiles inside.
+    #[inline]
+    pub fn can(&self, x: usize, z: usize, dir: usize) -> bool {
+        self.open[dir & 7][x] >> z & 1 != 0
+    }
+
+    /// Every tile that can be walked to from one, by column.
+    pub fn flood(&self, x: usize, z: usize) -> [u128; SIZE] {
+        let mut seen = [0u128; SIZE];
+        if x >= SIZE || z >= SIZE {
+            return seen;
+        }
+        seen[x] = 1 << z;
+        // Columns that got new tiles.
+        let mut fresh = 1u128 << x;
+        while fresh != 0 {
+            let x = fresh.trailing_zeros() as usize;
+            fresh &= fresh - 1;
+            let mut column = seen[x];
+            let (north, south) = (self.open[NORTH as usize][x], self.open[SOUTH as usize][x]);
+            // Going twice as far each time gets to the end of any run in seven steps. A way south leads
+            // back north, but for the odd one-way step, which is why this repeats until nothing is new.
+            loop {
+                let (mut up, mut down, mut north, mut south) = (column, column, north, south);
+                for far in [1, 2, 4, 8, 16, 32, 64] {
+                    up |= (up & north) << far;
+                    north &= north >> far;
+                    down |= (down & south) >> far;
+                    south &= south << far;
+                }
+                if up | down == column {
+                    break;
+                }
+                column = up | down;
+            }
+            seen[x] = column;
+            for (to, straight, north, south) in [(x.wrapping_sub(1), WEST, 0, 6), (x + 1, EAST, 2, 4)] {
+                let Some(there) = seen.get_mut(to) else { continue };
+                let new = column & self.open[straight as usize][x] | (column & self.open[north][x]) << 1 | (column & self.open[south][x]) >> 1;
+                if new & !*there != 0 {
+                    *there |= new;
+                    fresh |= 1 << to;
+                }
+            }
+        }
+        seen
     }
 }
 
-impl CollisionMap {
-    pub const fn index(x: i32, z: i32) -> usize {
-        x as usize * SIZE + z as usize
-    }
+/// Something that locs can be put on and taken off.
+pub trait Ground {
+    fn set(&mut self, x: i32, z: i32, flags: u32, on: bool);
 
-    /// Raw flags, `BOUNDS` outside the area.
-    #[inline]
-    pub fn get(&self, x: i32, z: i32) -> u32 {
-        if (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&z) { self.flags[Self::index(x, z)] } else { BOUNDS }
-    }
-
-    fn set(&mut self, x: i32, z: i32, flags: u32, on: bool) {
-        if (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&z) {
-            let f = &mut self.flags[Self::index(x, z)];
-            *f = if on { *f | flags } else { *f & (BOUNDS & !flags) };
-        }
-    }
-
-    pub fn set_ground(&mut self, x: i32, z: i32, on: bool) {
+    fn set_ground(&mut self, x: i32, z: i32, on: bool) {
         self.set(x, z, GROUND, on);
     }
 
     /// Adds or removes a loc with the given unrotated size.
     #[expect(clippy::too_many_arguments)]
-    pub fn set_loc(&mut self, x: i32, z: i32, width: i32, length: i32, angle: u8, blockrange: bool, on: bool) {
+    fn set_loc(&mut self, x: i32, z: i32, width: i32, length: i32, angle: u8, blockrange: bool, on: bool) {
         let flags = SCENERY | if blockrange { SCENERY << SIGHT_SHIFT } else { 0 };
         let (width, length) = if angle & 1 == 1 { (length, width) } else { (width, length) };
         for tx in x..x + width {
@@ -79,7 +137,7 @@ impl CollisionMap {
     }
 
     /// Adds or removes a wall of shape 0 (straight), 1 and 3 (corners) or 2 (L).
-    pub fn set_wall(&mut self, x: i32, z: i32, shape: u8, angle: u8, blockrange: bool, on: bool) {
+    fn set_wall(&mut self, x: i32, z: i32, shape: u8, angle: u8, blockrange: bool, on: bool) {
         let side = wall_side(angle);
         let mut edge = |side: u32| {
             let side = side & 7;
@@ -98,6 +156,132 @@ impl CollisionMap {
             }
             _ => {}
         }
+    }
+}
+
+/// Changes to a map, not made yet.
+pub struct Patch<'a> {
+    map: &'a CollisionMap,
+    tiles: Vec<(usize, u32)>,
+}
+
+impl Ground for Patch<'_> {
+    fn set(&mut self, x: i32, z: i32, flags: u32, on: bool) {
+        if !inside(x, z) {
+            return;
+        }
+        let tile = CollisionMap::index(x, z);
+        let f = match self.tiles.iter_mut().find(|t| t.0 == tile) {
+            Some((_, f)) => f,
+            None => &mut self.tiles.push_mut((tile, self.map.flags[tile])).1,
+        };
+        *f = change(*f, flags, on);
+    }
+}
+
+fn inside(x: i32, z: i32) -> bool {
+    (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&z)
+}
+
+fn change(old: u32, flags: u32, on: bool) -> u32 {
+    if on { old | flags } else { old & (BOUNDS & !flags) }
+}
+
+/// What a tile adds to the number that tells maps apart.
+fn mark(tile: usize, flags: u32) -> u64 {
+    let mut v = ((tile as u64) << 32 | flags as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    v = (v ^ v >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    v = (v ^ v >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+    v ^ v >> 31
+}
+
+/// Maps in use, by a number that depends on all of their tiles. Sessions in one place see the same
+/// doors open, so they can share what comes of it.
+#[derive(Default)]
+pub struct Variants(Mutex<HashMap<u64, Weak<CollisionMap>>>);
+
+impl Variants {
+    /// The map with some changes: one that is there already, if any.
+    pub fn change(&self, map: &Arc<CollisionMap>, make: impl FnOnce(&mut Patch)) -> Arc<CollisionMap> {
+        let mut patch = Patch { map, tiles: Vec::new() };
+        make(&mut patch);
+        let mut tiles = patch.tiles;
+        tiles.retain(|&(tile, flags)| map.flags[tile] != flags);
+        if tiles.is_empty() {
+            return map.clone();
+        }
+        let id = tiles.iter().fold(map.id(), |id, &(tile, flags)| id ^ mark(tile, map.flags[tile]) ^ mark(tile, flags));
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(there) = known.get(&id).and_then(Weak::upgrade) {
+            return there;
+        }
+        let mut new = CollisionMap::clone(map);
+        for (tile, flags) in tiles {
+            new.flags[tile] = flags;
+        }
+        let _ = new.id.set(id);
+        let new = Arc::new(new);
+        known.retain(|_, m| m.strong_count() > 0);
+        known.insert(id, Arc::downgrade(&new));
+        known.entry(map.id()).or_insert_with(|| Arc::downgrade(map));
+        new
+    }
+}
+
+pub struct CollisionMap {
+    flags: [u32; SIZE * SIZE],
+    id: OnceLock<u64>,
+    /// Made when first asked for after a change.
+    steps: OnceLock<Box<Steps>>,
+}
+
+impl Clone for CollisionMap {
+    /// Copies are made to be changed, so what follows from the flags stays behind.
+    fn clone(&self) -> Self {
+        CollisionMap { flags: self.flags, id: OnceLock::new(), steps: OnceLock::new() }
+    }
+}
+
+impl Default for CollisionMap {
+    fn default() -> Self {
+        let mut flags = [0; SIZE * SIZE];
+        for i in 0..SIZE {
+            for edge in [i, (SIZE - 1) * SIZE + i, i * SIZE, i * SIZE + SIZE - 1] {
+                flags[edge] = BOUNDS;
+            }
+        }
+        CollisionMap { flags, id: OnceLock::new(), steps: OnceLock::new() }
+    }
+}
+
+impl Ground for CollisionMap {
+    fn set(&mut self, x: i32, z: i32, flags: u32, on: bool) {
+        if inside(x, z) {
+            self.steps.take();
+            self.id.take();
+            let f = &mut self.flags[Self::index(x, z)];
+            *f = change(*f, flags, on);
+        }
+    }
+}
+
+impl CollisionMap {
+    pub const fn index(x: i32, z: i32) -> usize {
+        x as usize * SIZE + z as usize
+    }
+
+    /// Raw flags, `BOUNDS` outside the area.
+    #[inline]
+    pub fn get(&self, x: i32, z: i32) -> u32 {
+        if inside(x, z) { self.flags[Self::index(x, z)] } else { BOUNDS }
+    }
+
+    pub fn steps(&self) -> &Steps {
+        self.steps.get_or_init(|| Steps::new(&self.flags))
+    }
+
+    fn id(&self) -> u64 {
+        *self.id.get_or_init(|| self.flags.iter().enumerate().fold(0, |id, (tile, &flags)| id ^ mark(tile, flags)))
     }
 
     /// Whether a one-tile entity may step from a tile in direction `dir` (an index into the eight
@@ -154,4 +338,57 @@ impl CollisionMap {
 /// The side a straight wall is on: angles count west, north, east, south.
 const fn wall_side(angle: u8) -> u32 {
     (WEST + 2 * (angle as u32 & 3)) & 7
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_maps_are_shared() {
+        let (variants, map) = (Variants::default(), Arc::new(CollisionMap::default()));
+        let door = |map: &Arc<CollisionMap>, x, on| variants.change(map, |p| p.set_wall(x, 9, 0, 1, true, on));
+        let (one, other) = (door(&door(&map, 5, true), 20, true), door(&door(&map, 20, true), 5, true));
+        assert!(Arc::ptr_eq(&one, &other) && !Arc::ptr_eq(&one, &map));
+        assert_eq!((one.can_step(5, 9, 1), one.can_step(6, 9, 1), one.steps().can(5, 9, 1)), (false, true, false));
+        assert!(Arc::ptr_eq(&door(&door(&one, 5, false), 20, false), &map));
+        // A tree that leaves a stump blocks as before.
+        assert!(Arc::ptr_eq(&variants.change(&one, |p| { p.set_wall(5, 9, 0, 1, true, false); p.set_wall(5, 9, 0, 1, true, true); }), &one));
+    }
+
+    #[test]
+    fn steps_agree_with_flags() {
+        let mut map = CollisionMap::default();
+        let mut state = 7u32;
+        let mut below = |n: i32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (state >> 16) as i32 % n
+        };
+        for round in 0..20 {
+            for _ in 0..150 {
+                map.set_wall(below(104), below(104), below(4) as u8, below(4) as u8, false, true);
+                map.set_ground(below(104), below(104), below(4) != 0);
+            }
+            let steps = map.steps();
+            for (x, z) in (0..SIZE).flat_map(|x| (0..SIZE).map(move |z| (x, z))) {
+                for dir in 0..8 {
+                    assert_eq!(steps.can(x, z, dir), map.can_step(x as i32, z as i32, dir), "{x} {z} {dir}");
+                }
+            }
+            let from = (below(104), below(104));
+            let mut seen = [0u128; SIZE];
+            let mut queue = vec![from];
+            seen[from.0 as usize] |= 1 << from.1;
+            while let Some((x, z)) = queue.pop() {
+                for (dir, (dx, dz)) in OFFSETS.into_iter().enumerate() {
+                    let to = (x + dx, z + dz);
+                    if map.can_step(x, z, dir) && seen[to.0 as usize] >> to.1 & 1 == 0 {
+                        seen[to.0 as usize] |= 1 << to.1;
+                        queue.push(to);
+                    }
+                }
+            }
+            assert!(steps.flood(from.0 as usize, from.1 as usize) == seen, "round {round} from {from:?}");
+        }
+    }
 }

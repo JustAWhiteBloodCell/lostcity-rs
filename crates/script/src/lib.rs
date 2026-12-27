@@ -7,13 +7,17 @@ mod bus;
 mod index;
 mod native;
 
-pub use bus::{Bus, Data};
-pub use index::{Ids, Kind, Pattern, Shared};
+pub use bus::Data;
+pub use index::Shared;
+
+use bus::Inbox;
+use index::{Kind, Pattern};
 
 use lc_client::{Event, Message, MessageKind, Session};
-use mlua::{Function, HookTriggers, IntoLuaMulti, Lua, LuaOptions, StdLib, Table, VmState};
+use mlua::{ChunkMode, Function, HookTriggers, IntoLuaMulti, Lua, LuaOptions, StdLib, Table, VmState};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -50,6 +54,12 @@ pub struct Bot {
     lua: Lua,
     handle: Function,
     deadline: Rc<Cell<Instant>>,
+    inbox: Inbox,
+    /// Kinds of events that the script asked for.
+    heard: Rc<RefCell<HashSet<String>>>,
+    tick: u64,
+    /// The tick that something in the script waits for. Before it, there is nothing to run.
+    wake: u64,
     status: Status,
 }
 
@@ -81,16 +91,14 @@ impl Bot {
     /// Gets a script ready, as its file name and contents. Without one, the bot waits for code from
     /// [`Bot::eval`]. `name` is what other bots know it by. `output` may not use the bot.
     pub fn new(shared: Rc<Shared>, name: &str, script: Option<(&str, &str)>, output: impl Fn(Output) + 'static) -> Result<Self, String> {
-        if !shared.bus.join(name) {
-            return Err(format!("there is a bot called {name} already"));
-        }
-        Self::build(shared.clone(), name, script, output).map_err(|e| {
+        let inbox = shared.bus.join(name).ok_or_else(|| format!("there is a bot called {name} already"))?;
+        Self::build(shared.clone(), name, inbox, script, output).map_err(|e| {
             shared.bus.leave(name);
             e.to_string()
         })
     }
 
-    fn build(shared: Rc<Shared>, name: &str, script: Option<(&str, &str)>, output: impl Fn(Output) + 'static) -> mlua::Result<Self> {
+    fn build(shared: Rc<Shared>, name: &str, inbox: Inbox, script: Option<(&str, &str)>, output: impl Fn(Output) + 'static) -> mlua::Result<Self> {
         // Scripts can come from anyone, so they get no files, processes or native code.
         let lua = Lua::new_with(StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH, LuaOptions::default())?;
         for reader in ["dofile", "loadfile"] {
@@ -115,7 +123,10 @@ impl Bot {
             *noted = Some(format!("{place}:{}: ran for too long without waiting", debug.current_line().unwrap_or(0)));
             Ok(VmState::Yield)
         })?;
-        let native = native::functions(&lua, &shared, name)?;
+        let native = native::functions(&lua, &shared, name, inbox.clone())?;
+        let heard: Rc<RefCell<HashSet<String>>> = Rc::default();
+        let hear = heard.clone();
+        native.set("listen", lua.create_function(move |_, event: String| Ok(hear.borrow_mut().insert(event)))?)?;
         lua.set_app_data(shared.clone());
         let start = deadline.clone();
         // Why the script that ran last was put aside. Whatever runs next gets the full time.
@@ -136,9 +147,18 @@ impl Bot {
             output(Output::Result(id, if ok { Ok(text) } else { Err(text) }));
             Ok(())
         })?)?;
-        let main = script.map(|(file, source)| lua.load(source).set_name(format!("@{file}")).into_function()).transpose()?;
-        let handle = lua.load(PRELUDE).set_name("@prelude").call((native, main))?;
-        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, status: Status::Waiting })
+        let main = script.map(|(file, source)| lua.load(source).set_name(format!("@{file}")).set_mode(ChunkMode::Text).into_function()).transpose()?;
+        // Parsing it takes longer than all else here.
+        let prelude = match shared.prelude.get() {
+            Some(compiled) => lua.load(&compiled[..]).set_mode(ChunkMode::Binary).into_function()?,
+            None => {
+                let prelude = lua.load(PRELUDE).set_name("@prelude").into_function()?;
+                let _ = shared.prelude.set(prelude.dump(false));
+                prelude
+            }
+        };
+        let handle = prelude.call((native, main))?;
+        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, tick: 0, wake: 0, status: Status::Waiting })
     }
 
     pub fn status(&self) -> &Status {
@@ -158,18 +178,26 @@ impl Bot {
         if self.status != Status::Running {
             return;
         }
+        let hears = |kind: &str| self.heard.borrow().contains(kind);
+        let tick = self.tick;
         let result = match event {
-            Event::Tick => self.call(session, "tick"),
-            Event::Message(m) => self.message(m).and_then(|m| self.call(session, ("chat", m))),
-            Event::Stat(skill) => self.call(session, ("stat", *skill)),
-            Event::Inventory(component) => self.call(session, ("inventory", *component)),
-            Event::Interfaces => self.call(session, "interfaces"),
-            Event::SceneReady => self.call(session, "scene"),
+            Event::Tick => {
+                self.tick += 1;
+                if self.tick < self.wake && self.inbox.borrow().is_empty() {
+                    return;
+                }
+                self.call(session, ("tick", self.tick))
+            }
+            Event::Message(m) => self.message(m).and_then(|m| self.call(session, ("chat", tick, m))),
+            Event::Stat(skill) if hears("stat") => self.call(session, ("stat", tick, *skill)),
+            Event::Inventory(component) if hears("inventory") => self.call(session, ("inventory", tick, *component)),
+            Event::Interfaces if hears("interfaces") => self.call(session, ("interfaces", tick)),
+            Event::SceneReady if hears("scene") => self.call(session, ("scene", tick)),
             _ => return,
         };
         match result {
-            Ok(true) => {}
-            Ok(false) => self.status = Status::Done,
+            Ok((true, wake)) => self.wake = wake,
+            Ok((false, _)) => self.status = Status::Done,
             Err(e) => self.status = Status::Failed(tidy(&e.to_string())),
         }
     }
@@ -181,14 +209,16 @@ impl Bot {
             return Err("the script has ended".into());
         }
         // An expression shows its value.
-        let load = |code: &str| self.lua.load(code).set_name("=eval").into_function();
+        let load = |code: &str| self.lua.load(code).set_name("=eval").set_mode(ChunkMode::Text).into_function();
         let code = load(&format!("return {code}")).or_else(|_| load(code)).map_err(|e| e.to_string())?;
-        self.handle.call::<bool>(("eval", id, code)).map(drop).map_err(|e| e.to_string())
+        (_, self.wake) = self.handle.call::<(bool, u64)>(("eval", self.tick, id, code)).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Stops everything that runs, and leaves what the script made.
     pub fn stop(&mut self) -> Result<(), String> {
-        self.handle.call::<bool>("stop").map(drop).map_err(|e| e.to_string())
+        (_, self.wake) = self.handle.call::<(bool, u64)>(("stop", self.tick)).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     fn message(&self, m: &Message) -> mlua::Result<Table> {
@@ -200,8 +230,8 @@ impl Bot {
         Ok(table)
     }
 
-    /// Returns whether the script goes on.
-    fn call(&self, session: &mut Session, what: impl IntoLuaMulti) -> mlua::Result<bool> {
+    /// Returns whether the script goes on, and from which tick.
+    fn call(&self, session: &mut Session, what: impl IntoLuaMulti) -> mlua::Result<(bool, u64)> {
         self.deadline.set(Instant::now() + PATIENCE);
         self.lua.scope(|scope| {
             self.lua.set_named_registry_value(SESSION, scope.create_any_userdata_ref_mut(session)?)?;

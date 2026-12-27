@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Resident memory in KiB and CPU time used, of this process.
-fn usage() -> (i64, Duration) {
+pub fn usage() -> (i64, Duration) {
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     let rss = status.lines().find_map(|l| l.strip_prefix("VmRSS:")?.trim().split(' ').next()?.parse().ok()).unwrap_or(0);
     // The scheduler counts in nanoseconds, per thread.

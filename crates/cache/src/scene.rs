@@ -1,4 +1,4 @@
-use crate::{CollisionMap, SIZE, config::LocType};
+use crate::{CollisionMap, Ground, SIZE, Variants, config::LocType};
 use lc_io::Reader;
 use std::sync::Arc;
 
@@ -45,7 +45,7 @@ impl Loc {
     }
 
     /// Adds or removes what this loc blocks.
-    pub fn apply(&self, kind: &LocType, map: &mut CollisionMap, on: bool) {
+    pub fn apply(&self, kind: &LocType, map: &mut impl Ground, on: bool) {
         if !kind.blockwalk {
             return;
         }
@@ -87,6 +87,8 @@ pub struct Scene {
     pub base: (i32, i32),
     pub collision: [Arc<CollisionMap>; 4],
     pub sources: Vec<MapSource>,
+    /// What the maps above became by changes.
+    pub variants: Variants,
     /// Sorted by tile, in load order within one.
     locs: Vec<Loc>,
 }
@@ -187,7 +189,7 @@ impl Scene {
                 }
             }
         }
-        Scene { centre_zone, base, collision: collision.map(Arc::new), sources, locs }
+        Scene { centre_zone, base, collision: collision.map(Arc::new), sources, variants: Variants::default(), locs }
     }
 
     pub fn locs(&self) -> &[Loc] {

@@ -74,6 +74,11 @@ fn mistakes_end_scripts_with_a_place() {
     for unsafe_name in ["io", "os", "package", "require", "debug", "dofile", "loadfile"] {
         assert!(fails(&format!("{unsafe_name}.x()")).contains("nil value"), "{unsafe_name}");
     }
+    // Compiled code is not checked by Lua, so it does not load.
+    let compiled = mlua::Lua::new().load("return 1").into_function().unwrap().dump(true);
+    let quoted: String = compiled.iter().map(|b| format!("\\{b:03}")).collect();
+    assert!(fails(&format!("assert(load('{quoted}', 'x', 'b'))")).contains("binary"));
+    assert!(fails("if assert(load('return x', 'x', 't', { x = 1 }))() == 1 then nothing.here() end").contains("nil value"));
     assert!(Bot::new(f.shared.clone(), "a", Some(("x.lua", "local = 1")), drop).is_err_and(|e| e.contains("x.lua:1")));
 }
 
@@ -126,4 +131,25 @@ fn agents_run_code_in_bots() {
     printed(&out);
     f.tick(&mut bot, 3);
     assert_eq!((printed(&out), bot.status()), (vec![], &Status::Running));
+}
+
+#[test]
+fn sleeping_scripts_cost_nothing() {
+    let Some(mut f) = fixture() else { return };
+    let (mut a, out) = f.bot("a", Some("sdk.waitForTicks(10) print(sdk.getTick()) print(bots.receive(60000).message, sdk.getTick()) spawn(function() print('x') end) sdk.waitForTicks(5)"));
+    let (mut b, _) = f.bot("b", Some("sdk.waitForTicks(14) bots.send('a', 'hi') sdk.waitForTicks(100)"));
+    f.tick(&mut a, 1);
+    assert_eq!((a.tick, a.wake), (1, 11));
+    f.tick(&mut a, 10);
+    assert_eq!((printed(&out), a.wake), (vec!["11".to_owned()], 111));
+    f.tick(&mut b, 15);
+    f.tick(&mut a, 1);
+    assert_eq!((printed(&out), a.wake), (vec!["hi 12".to_owned()], 0));
+    f.tick(&mut a, 1);
+    assert_eq!((printed(&out), a.wake), (vec!["x".to_owned()], 17));
+    a.eval(1, "sdk.getTick()").unwrap();
+    f.tick(&mut a, 1);
+    assert_eq!(printed(&out), ["1: Ok(\"14\")"]);
+    f.tick(&mut a, 3);
+    assert_eq!(a.status(), &Status::Done);
 }

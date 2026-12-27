@@ -750,6 +750,7 @@ impl Record for FloType {
 }
 
 /// Every config table, indexed by id.
+#[derive(Default)]
 pub struct Configs {
     pub locs: Vec<LocType>,
     pub npcs: Vec<NpcType>,

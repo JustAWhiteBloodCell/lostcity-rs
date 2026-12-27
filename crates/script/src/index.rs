@@ -9,7 +9,7 @@ use lc_cache::{Scene, config::Configs};
 use lc_client::{Game, PlacedLoc};
 use regex_lite::{Regex, RegexBuilder};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
     sync::{Arc, Weak},
@@ -45,8 +45,29 @@ impl Pattern {
     }
 }
 
-/// Types whose name matches, in order.
+/// An option that something has to offer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Choice {
+    Any,
+    /// Counted from 1.
+    Number(usize),
+    Named(Pattern),
+}
+
+/// Types that match, in order.
 pub type Ids = Rc<[u16]>;
+
+/// What to look for. Making one costs a look at every type, using it does not.
+#[derive(Debug, Clone)]
+pub struct Query {
+    pub ids: Ids,
+    /// For when nothing is found: those that have the name if it is not a regular expression after all.
+    pub literal: Option<Ids>,
+}
+
+pub fn is_shown(option: &str) -> bool {
+    !option.eq_ignore_ascii_case("hidden")
+}
 
 /// Patterns to remember. Scripts use a handful each.
 const PATTERNS: usize = 2048;
@@ -80,8 +101,10 @@ impl LocIndex {
 #[derive(Default)]
 pub struct Shared {
     pub(crate) bus: Bus,
-    names: RefCell<HashMap<(Kind, Pattern), Ids>>,
+    types: RefCell<HashMap<(Kind, Pattern, Choice), Ids>>,
     compiled: RefCell<HashMap<Pattern, Rc<Regex>>>,
+    /// The compiled prelude.
+    pub(crate) prelude: OnceCell<Vec<u8>>,
     scenes: RefCell<Vec<(Weak<Scene>, Rc<LocIndex>)>>,
 }
 
@@ -100,26 +123,50 @@ impl Shared {
         Ok(regex)
     }
 
-    /// Types with a matching name.
-    pub fn matching(&self, config: &Configs, kind: Kind, pattern: &Pattern) -> Result<Ids, String> {
-        let key = (kind, pattern.clone());
-        if let Some(ids) = self.names.borrow().get(&key) {
+    /// Whether a text matches, as a regular expression or as it is.
+    pub fn matches(&self, pattern: &Pattern, text: &str) -> Result<bool, String> {
+        Ok(self.regex(pattern)?.is_match(text) || pattern.literally().map(|l| self.regex(&l)).transpose()?.is_some_and(|l| l.is_match(text)))
+    }
+
+    /// Finds the types that have a matching name, or any name, and offer an option.
+    pub fn query(&self, config: &Configs, kind: Kind, name: Option<Pattern>, option: &Choice) -> Result<Query, String> {
+        let name = name.unwrap_or(Pattern { text: String::new(), exact_case: false, literal: false });
+        let literal = name.literally().map(|l| self.types(config, kind, l, option)).transpose()?;
+        Ok(Query { ids: self.types(config, kind, name, option)?, literal })
+    }
+
+    fn types(&self, config: &Configs, kind: Kind, name: Pattern, option: &Choice) -> Result<Ids, String> {
+        type Type<'a> = (Option<&'a str>, &'a [Option<Box<str>>]);
+        let key = (kind, name, option.clone());
+        if let Some(ids) = self.types.borrow().get(&key) {
             return Ok(ids.clone());
         }
-        let regex = self.regex(pattern)?;
-        let pick = |names: &mut dyn Iterator<Item = Option<&str>>| -> Ids {
-            names.zip(0u16..).filter(|(name, _)| name.is_some_and(|n| regex.is_match(n))).map(|(_, id)| id).collect()
+        let regex = self.regex(&key.1)?;
+        let (choice, literal) = match option {
+            Choice::Named(p) => (Some(self.regex(p)?), p.literally().map(|l| self.regex(&l)).transpose()?),
+            _ => (None, None),
+        };
+        let offers = |ops: &[Option<Box<str>>]| {
+            let named = |text: &str| [&choice, &literal].into_iter().flatten().any(|r| r.is_match(text));
+            match option {
+                Choice::Any => true,
+                Choice::Number(n) => n.checked_sub(1).and_then(|i| ops.get(i)?.as_deref()).is_some_and(is_shown),
+                Choice::Named(_) => ops.iter().flatten().any(|op| is_shown(op) && named(op)),
+            }
+        };
+        let pick = |types: &mut dyn Iterator<Item = Type>| -> Ids {
+            types.zip(0u16..).filter(|((name, ops), _)| name.is_some_and(|n| regex.is_match(n)) && offers(ops)).map(|(_, id)| id).collect()
         };
         let ids = match kind {
-            Kind::Loc => pick(&mut config.locs.iter().map(|k| k.name.as_deref())),
-            Kind::Npc => pick(&mut config.npcs.iter().map(|k| k.name.as_deref())),
-            Kind::Obj => pick(&mut config.objs.iter().map(|k| k.name.as_deref())),
+            Kind::Loc => pick(&mut config.locs.iter().map(|k| (k.name.as_deref(), &k.op[..]))),
+            Kind::Npc => pick(&mut config.npcs.iter().map(|k| (k.name.as_deref(), &k.op[..]))),
+            Kind::Obj => pick(&mut config.objs.iter().map(|k| (k.name.as_deref(), &k.op[..]))),
         };
-        let mut names = self.names.borrow_mut();
-        if names.len() >= PATTERNS {
-            names.clear();
+        let mut types = self.types.borrow_mut();
+        if types.len() >= PATTERNS {
+            types.clear();
         }
-        names.insert(key, ids.clone());
+        types.insert(key, ids.clone());
         Ok(ids)
     }
 
@@ -142,7 +189,9 @@ impl Shared {
             return game.locs().filter_map(|l| Some((l, shown(l.id)?))).collect();
         }
         let index = self.locs(scene, config);
-        let plain = ids.iter().flat_map(|&id| index.of_type(game.level, id));
+        // Those that change are looked at anyway.
+        let steady = ids.iter().filter(|&&id| config.locs.get(id as usize).is_some_and(|k| k.multiloc.is_empty()));
+        let plain = steady.flat_map(|&id| index.of_type(game.level, id));
         let candidates = plain.chain(index.changing.iter().copied()).filter_map(|i| scene.locs().get(i as usize)).filter(|l| l.level == game.level);
         let (bx, bz) = game.base;
         let on_map = candidates.map(|l| PlacedLoc { id: l.id, level: l.level, x: l.x as i32 + bx, z: l.z as i32 + bz, shape: l.shape, angle: l.angle });
@@ -150,10 +199,7 @@ impl Shared {
         let layer = |l: &PlacedLoc| lc_cache::Layer::of_shape(l.shape);
         let same = on_map.filter(|l| !changes().any(|c| (c.x, c.z, c.layer) == (l.x, l.z, layer(l))));
         let new = changes().filter_map(|c| game.loc_at(c.level, c.x, c.z, c.layer));
-        let mut found: Vec<_> = same.chain(new).filter_map(|l| Some((l, shown(l.id)?))).collect();
-        found.sort_unstable_by_key(|(l, _)| (l.x, l.z, l.shape, l.id));
-        found.dedup();
-        found
+        same.chain(new).filter_map(|l| Some((l, shown(l.id)?))).collect()
     }
 }
 

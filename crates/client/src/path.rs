@@ -49,6 +49,7 @@ pub fn find_route(map: &CollisionMap, from: (i32, i32), to: (i32, i32), goal: Go
     if !inside(from) {
         return None;
     }
+    let steps = map.steps();
     SCRATCH.with_borrow_mut(|s| {
         let Scratch { back, cost, queue } = &mut **s;
         back.fill(0);
@@ -75,7 +76,7 @@ pub fn find_route(map: &CollisionMap, from: (i32, i32), to: (i32, i32), goal: Go
             let reached = cost[CollisionMap::index(x, z)] + 1;
             for (dir, dx, dz, way_back) in STEPS {
                 let (nx, nz) = (x + dx, z + dz);
-                if inside((nx, nz)) && back[CollisionMap::index(nx, nz)] == 0 && map.can_step(x, z, dir) {
+                if inside((nx, nz)) && back[CollisionMap::index(nx, nz)] == 0 && steps.can(x as usize, z as usize, dir) {
                     back[CollisionMap::index(nx, nz)] = way_back;
                     cost[CollisionMap::index(nx, nz)] = reached;
                     queue.push((nx as u8, nz as u8));
@@ -107,27 +108,13 @@ pub fn find_route(map: &CollisionMap, from: (i32, i32), to: (i32, i32), goal: Go
 
 /// Every tile that can be walked to from one place. Answers many questions for the price of one route.
 pub struct Reach {
-    seen: Box<[bool]>,
+    /// A bit for each tile of a column.
+    seen: [u128; SIZE],
 }
 
 impl Reach {
     pub fn new(map: &CollisionMap, from: (i32, i32)) -> Self {
-        let mut reach = Reach { seen: vec![false; SIZE * SIZE].into() };
-        if !Self::inside(from) {
-            return reach;
-        }
-        let mut queue = vec![from];
-        reach.seen[CollisionMap::index(from.0, from.1)] = true;
-        while let Some((x, z)) = queue.pop() {
-            for (dir, dx, dz, _) in STEPS {
-                let to = (x + dx, z + dz);
-                if Self::inside(to) && !reach.seen[CollisionMap::index(to.0, to.1)] && map.can_step(x, z, dir) {
-                    reach.seen[CollisionMap::index(to.0, to.1)] = true;
-                    queue.push(to);
-                }
-            }
-        }
-        reach
+        Reach { seen: if Self::inside(from) { map.steps().flood(from.0 as usize, from.1 as usize) } else { [0; SIZE] } }
     }
 
     fn inside((x, z): (i32, i32)) -> bool {
@@ -136,7 +123,7 @@ impl Reach {
 
     /// Whether [`find_route`] would find a way.
     pub fn reaches(&self, map: &CollisionMap, to: (i32, i32), goal: Goal) -> bool {
-        let seen = |x, z| Self::inside((x, z)) && self.seen[CollisionMap::index(x, z)];
+        let seen = |x, z| Self::inside((x, z)) && self.seen[x as usize] >> z & 1 != 0;
         let around = |width: i32, length: i32, arrives: &dyn Fn(i32, i32) -> bool| {
             (to.0 - 1..=to.0 + width).any(|x| (to.1 - 1..=to.1 + length).any(|z| seen(x, z) && arrives(x, z)))
         };
@@ -152,6 +139,7 @@ impl Reach {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lc_cache::Ground;
 
     #[test]
     fn reach_agrees_with_routes() {

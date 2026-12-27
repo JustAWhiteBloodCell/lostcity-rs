@@ -149,6 +149,15 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn gbit(&mut self, n: usize) -> i32 {
         debug_assert!(n <= 25);
+        let word = self.peek_bits();
+        self.bitpos += n;
+        self.overrun |= self.bitpos > self.data.len() << 3;
+        (word >> (32 - n)) as i32
+    }
+
+    /// The next 25 bits or more, from the top down, and then zeros.
+    #[inline]
+    pub fn peek_bits(&self) -> u32 {
         let byte = self.bitpos >> 3;
         let word = match self.data.get(byte..).and_then(|d| d.first_chunk::<4>()) {
             Some(chunk) => u32::from_be_bytes(*chunk),
@@ -160,10 +169,7 @@ impl<'a> Reader<'a> {
                 u32::from_be_bytes(tail)
             }
         };
-        let shift = self.bitpos & 7;
-        self.bitpos += n;
-        self.overrun |= self.bitpos > self.data.len() << 3;
-        ((word << shift) >> (32 - n)) as i32
+        word << (self.bitpos & 7)
     }
 }
 

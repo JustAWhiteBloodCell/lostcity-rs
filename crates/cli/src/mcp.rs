@@ -134,8 +134,7 @@ impl Desk {
                 if name.is_empty() || name.len() > 12 {
                     return Err("names have 1 to 12 characters".into());
                 }
-                self.fleet.add(name, None)?;
-                let id = self.find(name)?;
+                let id = self.fleet.add(name, None)?;
                 self.pending.entry(id).or_default().push(Pending { request: request.clone(), until: Instant::now() + LOGIN, code: None });
                 return Ok(None);
             }
@@ -146,7 +145,7 @@ impl Desk {
         }
         let name = argument("bot")?;
         let id = self.find(name)?;
-        let Some(member) = self.fleet.members.iter_mut().find(|m| m.id == id) else { return Err("gone".into()) };
+        let Some(member) = self.fleet.members.get_mut(&id) else { return Err("gone".into()) };
         match tool {
             "run_lua" => {
                 self.count += 1;
@@ -175,12 +174,12 @@ impl Desk {
     }
 
     fn find(&self, name: &str) -> Result<SessionId> {
-        self.fleet.members.iter().find(|m| m.name == name).map(|m| m.id).ok_or_else(|| format!("there is no bot {name}; start_bot makes one").into())
+        self.fleet.members.iter().find(|(_, m)| m.name == name).map(|(&id, _)| id).ok_or_else(|| format!("there is no bot {name}; start_bot makes one").into())
     }
 
     fn list(&self) -> String {
-        let lines = self.fleet.members.iter().map(|m| {
-            let Some(s) = self.fleet.driver.session(m.id).filter(|s| s.is_in_game()) else { return format!("{}: logging in", m.name) };
+        let lines = self.fleet.members.iter().map(|(&id, m)| {
+            let Some(s) = self.fleet.driver.session(id).filter(|s| s.is_in_game()) else { return format!("{}: logging in", m.name) };
             let (game, (x, z)) = (s.game(), s.game().me.entity.tile());
             format!("{}: at ({x}, {z}) on level {}, {} of {} hitpoints", m.name, game.level, game.stats[3].level, game.stats[3].base)
         });
@@ -215,11 +214,15 @@ impl Desk {
 
     /// Lets the game run for a moment, and answers what is ready.
     fn turn(&mut self) -> Result {
-        self.fleet.turn(Duration::from_millis(20))?;
+        let mut ids = self.fleet.turn(Duration::from_millis(20))?;
+        ids.extend(self.pending.iter().filter(|(_, p)| !p.is_empty()).map(|(&id, _)| id));
+        ids.sort_unstable();
+        ids.dedup();
         let mut lost = Vec::new();
-        for member in &self.fleet.members {
-            let pending = self.pending.entry(member.id).or_default();
-            let log = self.logs.entry(member.id).or_default();
+        for id in ids {
+            let Some(member) = self.fleet.members.get(&id) else { continue };
+            let pending = self.pending.entry(id).or_default();
+            let log = self.logs.entry(id).or_default();
             while let Some(output) = member.hear() {
                 match output {
                     Output::Print(line) => log.push_back(line),
@@ -251,9 +254,9 @@ impl Desk {
             }
             let why = match member.bot.status() {
                 Status::Failed(why) => Some(why.clone()),
-                _ => self.fleet.lost(member.id),
+                _ => self.fleet.lost(id),
             };
-            lost.extend(why.map(|why| (member.id, why)));
+            lost.extend(why.map(|why| (id, why)));
         }
         for (id, why) in lost {
             self.dismiss(id, &why)?;
@@ -305,7 +308,7 @@ pub fn run(world: &World, files: &Files, driver: Driver) -> Result {
             Err(TryRecvError::Disconnected) => break,
         }
     }
-    let ids: Vec<_> = desk.fleet.members.iter().map(|m| m.id).collect();
+    let ids: Vec<_> = desk.fleet.members.keys().copied().collect();
     desk.fleet.log_out(&ids)
 }
 

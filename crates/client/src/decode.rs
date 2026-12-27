@@ -9,7 +9,6 @@ use crate::{
 };
 use lc_cache::{Layer, Scene, interface::Kind};
 use lc_io::{Reader, text};
-use std::sync::Arc;
 
 type Result = std::result::Result<(), &'static str>;
 
@@ -494,26 +493,8 @@ impl Session {
             }
         }
 
-        let mut gone: Vec<Box<Player>> = Vec::new();
-        let mut kept = std::mem::take(&mut g.players);
-        let count = r.gbit(8) as usize;
-        if count > kept.len() {
-            return Err("too many players");
-        }
-        gone.extend(kept.drain(count..));
-        let mut players = Vec::with_capacity(count);
-        for mut player in kept {
-            match known(r, &mut player.entity, config) {
-                Seen::Gone => gone.push(player),
-                seen => {
-                    if seen == Seen::Extended {
-                        updates.push(Some(players.len()));
-                    }
-                    players.push(player);
-                }
-            }
-        }
-
+        let mut players = std::mem::take(&mut g.players);
+        let mut gone = known(r, &mut players, |p| &mut p.entity, |i| updates.push(Some(i)), config).ok_or("too many players")?;
         let bits = r.len() * 8;
         while r.bitpos() + 10 < bits {
             let index = r.gbit(11) as u16;
@@ -564,7 +545,7 @@ impl Session {
         if mask & 0x1 != 0 {
             let len = r.g1() as usize;
             let data = r.gdata(len);
-            let appearance = Arc::new(Appearance::decode(data, config).ok_or("bad appearance")?);
+            let appearance = self.assets.share(data, || Appearance::decode(data, config)).ok_or("bad appearance")?;
             if which.is_some() {
                 g.appearances.insert(player.index, appearance.clone());
             }
@@ -633,26 +614,8 @@ impl Session {
         let mut updates: Vec<usize> = Vec::new();
 
         r.bits_start();
-        let mut gone: Vec<Box<Npc>> = Vec::new();
-        let mut kept = std::mem::take(&mut g.npcs);
-        let count = r.gbit(8) as usize;
-        if count > kept.len() {
-            return Err("too many npcs");
-        }
-        gone.extend(kept.drain(count..));
-        let mut npcs = Vec::with_capacity(count);
-        for mut npc in kept {
-            match known(r, &mut npc.entity, config) {
-                Seen::Gone => gone.push(npc),
-                seen => {
-                    if seen == Seen::Extended {
-                        updates.push(npcs.len());
-                    }
-                    npcs.push(npc);
-                }
-            }
-        }
-
+        let mut npcs = std::mem::take(&mut g.npcs);
+        let mut gone = known(r, &mut npcs, |n| &mut n.entity, |i| updates.push(i), config).ok_or("too many npcs")?;
         let bits = r.len() * 8;
         while r.bitpos() + 21 < bits {
             let index = r.gbit(14) as u16;
@@ -711,26 +674,106 @@ impl Session {
     }
 }
 
-#[derive(PartialEq)]
-enum Seen {
-    Plain,
-    Extended,
-    Gone,
+/// Reads what those already in view did, and takes out who left. Passes on the places, after that, of
+/// those that there is more to read about. `None` if the server counts more than there are.
+fn known<T>(r: &mut Reader, list: &mut Vec<T>, entity: impl Fn(&mut T) -> &mut crate::Entity, mut extended: impl FnMut(usize), config: &lc_cache::config::Configs) -> Option<Vec<T>> {
+    let count = r.gbit(8) as usize;
+    if count > list.len() {
+        return None;
+    }
+    let mut gone = list.split_off(count);
+    let mut leaving = Vec::new();
+    let mut i = 0;
+    while i < count {
+        // Most did nothing, which is a zero, so skip many at once.
+        let idle = (r.peek_bits().leading_zeros() as usize).min(25).min(count - i);
+        if idle > 0 {
+            r.gbit(idle);
+            i += idle;
+            continue;
+        }
+        r.gbit(1);
+        let op = r.gbit(2);
+        if op == 3 {
+            leaving.push(i);
+        } else {
+            for _ in 0..op {
+                entity(&mut list[i]).step(op == 2, r.gbit(3), config);
+            }
+            if op == 0 || r.gbit(1) == 1 {
+                extended(i - leaving.len());
+            }
+        }
+        i += 1;
+    }
+    if !leaving.is_empty() {
+        let mut next = leaving.iter().peekable();
+        let mut i = 0;
+        gone.extend(list.extract_if(.., |_| {
+            let leaves = next.next_if_eq(&&i).is_some();
+            i += 1;
+            leaves
+        }));
+    }
+    Some(gone)
 }
 
-/// Reads what an entity that was already in view did.
-fn known(r: &mut Reader, e: &mut crate::Entity, config: &lc_cache::config::Configs) -> Seen {
-    if r.gbit(1) == 0 {
-        return Seen::Plain;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Entity;
+
+    #[test]
+    fn those_in_view_are_read_together() {
+        let mut state = 3u32;
+        let mut below = |n: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (state >> 16) % n
+        };
+        for round in 0..200 {
+            let there = below(256) as usize;
+            let count = there - below(1 + there.min(5) as u32) as usize;
+            let mut bits = String::new();
+            let mut put = |value: usize, n: usize| bits.push_str(&format!("{value:0n$b}"));
+            put(count, 8);
+            // Who stays with how many steps, who leaves, and who there is more about.
+            let (mut stay, mut leave, mut more) = (Vec::new(), (count..there).collect::<Vec<_>>(), Vec::new());
+            for i in 0..count {
+                let does = if below(1 + round % 40) == 0 { below(4) as usize } else { 4 };
+                put((does != 4) as usize, 1);
+                if does != 4 {
+                    put(does, 2);
+                }
+                if does == 3 {
+                    leave.push(i);
+                    continue;
+                }
+                let steps = if does == 4 { 0 } else { does };
+                (0..steps).for_each(|_| put(1, 3));
+                let extended = does == 0 || steps > 0 && below(2) == 1;
+                if steps > 0 {
+                    put(extended as usize, 1);
+                }
+                if extended {
+                    more.push(stay.len());
+                }
+                stay.push((i, steps as i32));
+            }
+            put(0x155, 9);
+            let used = bits.len();
+            bits.push_str(&"0".repeat(used.next_multiple_of(8) - used));
+            let data: Vec<u8> = bits.as_bytes().chunks(8).map(|b| b.iter().fold(0, |v, b| v << 1 | (b & 1))).collect();
+
+            let mut list: Vec<(usize, Entity)> = (0..there).map(|i| (i, Entity::default())).collect();
+            let (mut r, mut extended) = (Reader::new(&data), Vec::new());
+            r.bits_start();
+            let gone = known(&mut r, &mut list, |e| &mut e.1, |i| extended.push(i), &Default::default()).unwrap();
+            assert_eq!(gone.iter().map(|g| g.0).collect::<Vec<_>>(), leave, "round {round}");
+            assert_eq!(list.iter().map(|(i, e)| (*i, e.tile().1)).collect::<Vec<_>>(), stay);
+            assert_eq!((extended, r.gbit(9)), (more, 0x155));
+        }
+        let mut r = Reader::new(&[2, 0]);
+        r.bits_start();
+        assert!(known(&mut r, &mut vec![Entity::default()], |e| e, drop, &Default::default()).is_none());
     }
-    let op = r.gbit(2);
-    match op {
-        0 => return Seen::Extended,
-        3 => return Seen::Gone,
-        _ => {}
-    }
-    for _ in 0..op {
-        e.step(op == 2, r.gbit(3), config);
-    }
-    if r.gbit(1) == 1 { Seen::Extended } else { Seen::Plain }
 }

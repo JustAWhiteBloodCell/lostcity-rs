@@ -8,7 +8,7 @@ pub mod interface;
 mod scene;
 
 pub use assets::{Archives, Assets, SceneLookup};
-pub use collision::{CollisionMap, SIZE};
+pub use collision::{CollisionMap, Ground, SIZE, Steps, Variants};
 pub use index::{Archive, FileIndex, MapSquareFiles, unpack_file};
 pub use scene::{Layer, Loc, MapSource, Scene};
 

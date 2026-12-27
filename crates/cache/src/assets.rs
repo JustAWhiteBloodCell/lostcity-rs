@@ -1,6 +1,7 @@
 use crate::{Archive, CacheError, FileIndex, MapSource, Scene, config::Configs, interface::Interfaces, unpack_file};
 use lc_io::JagFile;
 use std::{
+    any::Any,
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
@@ -19,6 +20,8 @@ pub enum SceneLookup {
     Missing(Vec<u16>),
 }
 
+type Things = HashMap<Box<[u8]>, Weak<dyn Any + Send + Sync>>;
+
 /// Everything decoded from the game files. Share it with `Arc`.
 pub struct Assets {
     pub checksums: [i32; 9],
@@ -29,6 +32,8 @@ pub struct Assets {
     maps: Mutex<HashMap<u16, Option<Arc<[u8]>>>>,
     /// Scenes that some session still uses.
     scenes: Mutex<HashMap<(i32, i32), Weak<Scene>>>,
+    /// Anything else that sessions got from the server and can share, by its bytes.
+    things: Mutex<Things>,
 }
 
 /// Both caches stay consistent between statements, so a panic elsewhere does not spoil them.
@@ -45,6 +50,7 @@ impl Assets {
             index: FileIndex::load(&JagFile::new(archives.versionlist)?)?,
             maps: Mutex::default(),
             scenes: Mutex::default(),
+            things: Mutex::default(),
         })
     }
 
@@ -62,6 +68,20 @@ impl Assets {
         };
         lock(&self.maps).insert(file, data);
         Ok(())
+    }
+
+    /// Decodes something, unless some session still has the same.
+    pub fn share<T: Any + Send + Sync>(&self, data: &[u8], decode: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
+        let mut things = lock(&self.things);
+        if let Some(known) = things.get(data).and_then(Weak::upgrade).and_then(|t| t.downcast().ok()) {
+            return Some(known);
+        }
+        let new = Arc::new(decode()?);
+        if things.len() == things.capacity() {
+            things.retain(|_, t| t.strong_count() > 0);
+        }
+        things.insert(data.into(), Arc::downgrade(&new) as Weak<dyn Any + Send + Sync>);
+        Some(new)
     }
 
     /// The build area around a zone, shared with every other session that is there.

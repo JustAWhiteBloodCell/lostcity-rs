@@ -4,6 +4,10 @@
 local native, main = ...
 local TICK = 600
 
+-- Compiled code could break out of here, so only text loads.
+local loadText = load
+function load(chunk, name, _, ...) return loadText(chunk, name, "t", ...) end
+
 sdk, bot, bots = {}, {}, {}
 local tick, tasks, handlers, chat = 0, {}, {}, {}
 
@@ -12,18 +16,15 @@ local tick, tasks, handlers, chat = 0, {}, {}, {}
 local Regex = {}
 function re(text, flags) return setmetatable({ text = text, case = not (flags or ""):find("i") }, Regex) end
 
+-- The text, and whether case matters.
 local function parts(pattern)
-    if type(pattern) == "string" then return { pattern, false, false } end
-    if getmetatable(pattern) == Regex then return { pattern.text, pattern.case, false } end
+    if type(pattern) == "string" then return pattern, false end
+    if getmetatable(pattern) == Regex then return pattern.text, pattern.case end
     error("a name pattern must be a string, re(...) or a function, not " .. type(pattern), 3)
-end
-local function literally(pattern)
-    return type(pattern) == "string" and pattern:find("[%.%*%+%?%^%$%{%}%(%)%|%[%]\\]") and { pattern, false, true } or nil
 end
 local function matches(pattern, name)
     if type(pattern) == "function" then return pattern(name) end
-    local literal = literally(pattern)
-    return native.matches(name, parts(pattern)) or literal ~= nil and native.matches(name, literal)
+    return native.matches(name, parts(pattern))
 end
 
 -- What was looked up stays until the next tick, as nothing around the player changes before.
@@ -36,6 +37,38 @@ local function once(key, make, ...)
         memo[key] = known
     end
     return known
+end
+
+-- Searches have numbers: names and options are compared with those of all types once, not every time.
+local searches, count = {}, 0
+local function keyOf(pattern)
+    if pattern == nil then return false end
+    if type(pattern) == "string" or type(pattern) == "number" then return pattern end
+    local text, case = parts(pattern)
+    return (case and "\0=" or "\0~") .. text
+end
+local function within(list, key)
+    local inner = list[key]
+    if not inner then inner = {} list[key] = inner end
+    return inner
+end
+local function search(what, pattern, with)
+    local key = keyOf(pattern)
+    if type(key) == "number" then parts(pattern) end
+    local known = within(within(searches, what), keyOf(with))
+    local id = known[key]
+    if id then return id end
+    if count >= 1000 then
+        native.forget()
+        searches, count, memo = {}, 0, {}
+        return search(what, pattern, with)
+    end
+    local text, case, option, optionCase = nil, false, with, false
+    if pattern ~= nil then text, case = parts(pattern) end
+    if with ~= nil and type(with) ~= "number" then option, optionCase = parts(with) end
+    id = native.query(what, text, case, option, optionCase)
+    known[key], count = id, count + 1
+    return id
 end
 
 -- The shortest name wins, then what can be reached, then what is nearest.
@@ -55,19 +88,23 @@ local function optionOf(thing, wanted)
     end
 end
 
--- `look` finds by name with an index. Functions have to see every name.
+-- `look` finds with an index. Functions have to see every name.
 local function finder(what, look)
-    local function all() return once(what, look) end
-    local function select(pattern)
-        if type(pattern) == "function" then
-            local found = {}
-            for _, it in ipairs(all()) do if pattern(it.name) then found[#found + 1] = it end end
-            return found
+    local function list(pattern)
+        local id = search(what, pattern)
+        local found = memo[id * 4]
+        if not found then
+            found = look(id) or {}
+            memo[id * 4] = found
         end
-        local p = parts(pattern)
-        local found = once(what .. (p[2] and "=" or "~") .. p[1], look, p)
-        local literal = #found == 0 and literally(pattern)
-        return literal and once(what .. "!" .. pattern, look, literal) or found
+        return found
+    end
+    local function all() return list(nil) end
+    local function select(pattern)
+        if type(pattern) ~= "function" then parts(pattern) return list(pattern) end
+        local found = {}
+        for _, it in ipairs(all()) do if pattern(it.name) then found[#found + 1] = it end end
+        return found
     end
     -- The one that is wanted is picked before any table is made.
     local function find(pattern, options)
@@ -77,14 +114,16 @@ local function finder(what, look)
             for _, it in ipairs(select(pattern)) do if not with or optionOf(it, with) then able[#able + 1] = it end end
             return best(able, options)
         end
-        local p, w = parts(pattern), with
-        if with and type(with) ~= "number" then w = parts(with) end
-        local tag = (p[2] and "=" or "~") .. p[1] .. "\0" .. (type(w) == "table" and (w[2] and "=" or "~") .. w[1] or tostring(w)) .. (reachable and "\0r" or "")
-        local wish = { option = w, reachable = reachable }
-        -- nil cannot be kept, so false stands for it.
-        local found = once(what .. "1" .. tag, function() return look(p, wish) or false end)
-        local literal = not found and literally(pattern)
-        return literal and look(literal, wish) or found or nil
+        if pattern == nil then parts(pattern) end
+        local id = search(what, pattern, with or nil)
+        local key = id * 4 + (reachable and 2 or 1)
+        local found = memo[key]
+        if found == nil then
+            -- nil cannot be kept, so false stands for it.
+            found = look(id, reachable) or false
+            memo[key] = found
+        end
+        return found or nil
     end
     return all, find, select
 end
@@ -101,31 +140,39 @@ end
 sdk.getNearbyNpcs, sdk.findNearbyNpc, sdk.findNearbyNpcs = finder("npcs", native.npcs)
 sdk.getNearbyLocs, sdk.findNearbyLoc, sdk.findNearbyLocs = finder("locs", native.locs)
 sdk.getGroundItems, sdk.findGroundItem, sdk.findGroundItems = finder("items", native.groundItems)
-function sdk.getNearbyPlayers() return once("players", native.players) end
+function sdk.getNearbyPlayers() return once("players", function() return native.players() or {} end) end
 function sdk.findNearbyPlayer(pattern, options) return best(named(sdk.getNearbyPlayers(), pattern), options) end
 function sdk.getNearbyNpc(index) return where(sdk.getNearbyNpcs(), "index", index) end
 function sdk.getNearbyLoc(x, z, id)
     for _, l in ipairs(sdk.getNearbyLocs()) do if l.x == x and l.z == z and l.id == id then return l end end
 end
 
-function sdk.getInventory() return native.items(native.BACKPACK) end
-function sdk.getInventoryItem(slot) return where(sdk.getInventory(), "slot", slot) end
-function sdk.findInventoryItem(pattern) return best(named(sdk.getInventory(), pattern)) end
-function sdk.countInventoryItems(pattern)
-    local n = 0
-    for _, it in ipairs(named(sdk.getInventory(), pattern)) do n = n + it.count end
-    return n
+local function holder(what, component)
+    local function all() return once(what, native.items, component) end
+    local function at(slot) return where(all(), "slot", slot) end
+    local function find(pattern)
+        if type(pattern) == "function" then return best(named(all(), pattern)) end
+        if pattern == nil then parts(pattern) end
+        return native.item(component, search("objs", pattern))
+    end
+    local function tally(pattern)
+        if type(pattern) ~= "function" then return native.tally(component, search("objs", pattern)) end
+        local n = 0
+        for _, it in ipairs(named(all(), pattern)) do n = n + it.count end
+        return n
+    end
+    return all, at, find, tally
 end
-function sdk.getEquipment() return native.items(native.WORN) end
-function sdk.getEquipmentItem(slot) return where(sdk.getEquipment(), "slot", slot) end
-function sdk.findEquipmentItem(pattern) return best(named(sdk.getEquipment(), pattern)) end
+sdk.getInventory, sdk.getInventoryItem, sdk.findInventoryItem, sdk.countInventoryItems = holder("backpack", native.BACKPACK)
+sdk.getEquipment, sdk.getEquipmentItem, sdk.findEquipmentItem = holder("worn", native.WORN)
 
 function sdk.getPlayer() return native.player() end
-function sdk.getSkills() return native.skills() end
+function sdk.getSkills() return once("skills", native.skills) end
 function sdk.getSkill(name)
     name = name:lower()
     if name == "hp" or name == "hitpoint" then name = "hitpoints" end
-    for _, s in ipairs(native.skills()) do if s.name:lower() == name then return s end end
+    local level, base, xp = native.skill(name)
+    return level and { name = name:sub(1, 1):upper() .. name:sub(2), level = level, baseLevel = base, experience = xp } or nil
 end
 function sdk.getSkillXp(name)
     local skill = sdk.getSkill(name)
@@ -150,13 +197,12 @@ local looks = {
     nearbyLocs = sdk.getNearbyLocs, groundItems = sdk.getGroundItems, gameMessages = sdk.getChat,
     dialog = sdk.getDialog, modalInterface = native.modal, inGame = function() return true end,
 }
-function sdk.getState()
-    return setmetatable({}, { __index = function(state, key)
-        local value = looks[key] and looks[key]()
-        rawset(state, key, value)
-        return value
-    end })
-end
+local lazy = { __index = function(state, key)
+    local value = looks[key] and looks[key]()
+    rawset(state, key, value)
+    return value
+end }
+function sdk.getState() return setmetatable({}, lazy) end
 
 local function sent(ok, message, reason)
     return { success = ok, message = message, reason = not ok and (reason or "not_available") or nil }
@@ -206,14 +252,14 @@ function sdk.sendPrivateMessage(name, text) native.tell(name, text) return sent(
 function sdk.sendCommand(text) native.command(text) return sent(true, "Sent") end
 function sdk.logout() return answer(native.logout(), "log out") end
 
--- Waiting. The coroutine that waits goes on at a later tick.
-local function wait()
+-- Waiting. The coroutine that waits goes on at a later tick: the next, or the one it says.
+local function wait(til)
     if not coroutine.isyieldable() then error("cannot wait here", 3) end
-    coroutine.yield()
+    coroutine.yield(til)
 end
 function sdk.waitForTicks(n)
     local til = tick + (n or 1)
-    repeat wait() until tick >= til
+    repeat wait(til) until tick >= til
     return sdk.getState()
 end
 function sdk.sendWait(n) sdk.waitForTicks(n) return sent(true, "Waited") end
@@ -245,8 +291,8 @@ function spawn(f, ...)
 end
 -- Events: "chat", "mail", "stat", "inventory", "interfaces" and "scene". Returns how to stop.
 function on(event, f)
-    local list = handlers[event] or {}
-    handlers[event] = list
+    native.listen(event)
+    local list = within(handlers, event)
     list[#list + 1] = f
     return function() for i, g in ipairs(list) do if g == f then table.remove(list, i) return end end end
 end
@@ -281,9 +327,13 @@ bots.list = native.bots
 function bots.send(to, message) return native.send(to, message) end
 -- Takes the oldest message as { from, message }, waiting for one that `accept` returns true for.
 function bots.receive(timeout, accept)
-    return til(timeout or 0, function()
+    local last = tick + math.ceil((timeout or 0) / TICK)
+    while true do
         for i, mail in ipairs(inbox) do if not accept or accept(mail) then return table.remove(inbox, i) end end
-    end)
+        if tick >= last then return nil end
+        -- Mail wakes everyone up.
+        wait(last)
+    end
 end
 -- Values by name that every bot sees at once.
 function bots.get(key) return native.get(key) end
@@ -294,7 +344,7 @@ function bots.claim(key, value, was) return native.claim(key, value, was) end
 local function fail(result, reason, message) result.success, result.reason, result.message = false, reason, message return result end
 
 function bot.waitForIdle(timeout)
-    til(timeout or 10000, function() return not native.player().moving end)
+    til(timeout or 10000, function() return not native.moving() end)
 end
 function bot.walkTo(x, z, tolerance, options)
     tolerance = tolerance or 3
@@ -351,7 +401,7 @@ function bot.talkTo(it)
     local since = tick
     local result = bot.interactNpc(it, "^talk")
     if not result.success then return result end
-    local how = til(30000, function() return native.dialog().isOpen and "open" or refused(since) end)
+    local how = til(30000, function() return native.isTalking() and "open" or refused(since) end)
     if how ~= "open" then return fail(result, how or "timeout", "No dialogue opened") end
     result.dialog = native.dialog()
     return result
@@ -418,6 +468,7 @@ local function run(task)
     task.args = nil
     local ok, why
     if args then ok, why = coroutine.resume(task.thread, table.unpack(args, 1, args.n)) else ok, why = coroutine.resume(task.thread) end
+    task.wake = ok and math.type(why) == "integer" and why or 0
     local late = native.late()
     if late then ok, why = false, late end
     if not ok then
@@ -432,22 +483,22 @@ local function start(event, ...)
     for _, f in ipairs(handlers[event] or {}) do spawn(f, ...) end
 end
 
--- Called with whatever happens. Returns whether there is more to do.
-return function(event, value, more)
+-- Called with whatever happens at which tick. Returns whether there is more to do, and when.
+return function(event, now, value, more)
+    tick = now
     if event == "tick" then
-        tick = tick + 1
-        memo = {}
-        for _, mail in ipairs(native.mail()) do
+        if next(memo) ~= nil then memo = {} end
+        local mails = native.mail()
+        for _, mail in ipairs(mails or {}) do
             inbox[#inbox + 1] = mail
             if #inbox > 1000 then table.remove(inbox, 1) end
             start("mail", mail)
         end
-        local now = tasks
+        local list = tasks
         tasks = {}
-        for _, task in ipairs(now) do
-            if not task.cancelled and run(task) then tasks[#tasks + 1] = task end
+        for _, task in ipairs(list) do
+            if not task.cancelled and (not mails and (task.wake or 0) > tick or run(task)) then tasks[#tasks + 1] = task end
         end
-        return program == nil or not program.isDone()
     elseif event == "eval" then
         spawn(function()
             local result = table.pack(xpcall(more, traced))
@@ -466,5 +517,7 @@ return function(event, value, more)
     else
         start(event, value)
     end
-    return true
+    local wake = math.maxinteger
+    for _, task in ipairs(tasks) do wake = math.min(wake, task.wake or 0) end
+    return program == nil or not program.isDone(), wake
 end

@@ -324,14 +324,17 @@ impl Game {
         if old == new {
             return;
         }
-        let map = Arc::make_mut(&mut self.collision[change.level as usize & 3]);
-        for (loc, on) in [(old, false), (new, true)] {
-            if let Some(loc) = loc
-                && let Some(kind) = config.locs.get(loc.id as usize)
-            {
-                loc.apply(kind, map, on);
+        let Some(scene) = &self.scene else { return };
+        let map = &mut self.collision[change.level as usize & 3];
+        *map = scene.variants.change(map, |patch| {
+            for (loc, on) in [(old, false), (new, true)] {
+                if let Some(loc) = loc
+                    && let Some(kind) = config.locs.get(loc.id as usize)
+                {
+                    loc.apply(kind, patch, on);
+                }
             }
-        }
+        });
     }
 
     /// Records a change of one layer of a tile, replacing an earlier one once it starts.

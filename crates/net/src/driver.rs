@@ -73,6 +73,9 @@ pub struct Driver {
     /// Sessions that something happened to.
     active: Vec<usize>,
     animated: bool,
+    /// How long to let things pile up between looks at the network, and the last look.
+    gather: Duration,
+    looked: Instant,
     started: Instant,
     last_sweep: u64,
     buffer: Box<[u8]>,
@@ -101,6 +104,8 @@ impl Driver {
             free: Vec::new(),
             active: Vec::new(),
             animated: false,
+            gather: Duration::ZERO,
+            looked: Instant::now(),
             started: Instant::now(),
             last_sweep: 0,
             buffer: vec![0; 64 * 1024].into(),
@@ -147,6 +152,12 @@ impl Driver {
             c.session.set_animated(on);
         }
         self.animated = self.connections.iter().flatten().any(|c| c.session.is_animated());
+    }
+
+    /// Lets things pile up for this long between looks at the network. Handling them together takes
+    /// far less than waking up for each, at the price of hearing of them later.
+    pub fn gather(&mut self, time: Duration) {
+        self.gather = time;
     }
 
     /// Drops a session and its connection, without logging out.
@@ -199,11 +210,15 @@ impl Driver {
             self.flush(id);
         }
         let limit = Duration::from_millis(if self.animated { lc_client::CYCLE_MS } else { SWEEP_MS });
+        if let Some(rest) = self.gather.checked_sub(self.looked.elapsed()).filter(|r| !r.is_zero()) {
+            thread::sleep(rest);
+        }
         let mut events = std::mem::replace(&mut self.events, Events::with_capacity(0));
         match self.poll.poll(&mut events, Some(timeout.min(limit))) {
             Err(e) if e.kind() != ErrorKind::Interrupted => return Err(e),
             _ => {}
         }
+        self.looked = Instant::now();
         for event in &events {
             if event.token() == LOADER {
                 self.take_maps();

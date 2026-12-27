@@ -1,12 +1,12 @@
 //! Characters played by scripts, without a window: only their packets cost anything.
 
-use crate::{Result, account};
-use lc_client::Session;
+use crate::{Result, account, swarm::usage};
+use lc_client::{Event, Session};
 use lc_net::{Driver, Link, SessionId};
 use lc_script::{Bot, Output, Shared, Status};
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     rc::Rc,
     time::{Duration, Instant},
@@ -14,7 +14,6 @@ use std::{
 
 pub struct Member {
     pub name: String,
-    pub id: SessionId,
     pub bot: Bot,
     said: Rc<RefCell<VecDeque<Output>>>,
 }
@@ -26,41 +25,49 @@ impl Member {
     }
 }
 
+/// The server sends to everyone within a few of these, and nobody watches the screen.
+const GATHER: Duration = Duration::from_millis(10);
+
 pub struct Fleet {
     pub driver: Driver,
-    pub members: Vec<Member>,
+    pub members: BTreeMap<SessionId, Member>,
     shared: Rc<Shared>,
+    /// Game ticks that scripts were there for, all added up.
+    pub ticks: u64,
 }
 
 impl Fleet {
-    pub fn new(driver: Driver) -> Self {
-        Fleet { driver, members: Vec::new(), shared: Rc::default() }
+    pub fn new(mut driver: Driver) -> Self {
+        driver.gather(GATHER);
+        Fleet { driver, members: BTreeMap::new(), shared: Rc::default(), ticks: 0 }
     }
 
     /// Logs a character in to be played by a script, given as its file name and contents.
-    pub fn add(&mut self, name: &str, script: Option<(&str, &str)>) -> Result<()> {
+    pub fn add(&mut self, name: &str, script: Option<(&str, &str)>) -> Result<SessionId> {
         let said = Rc::new(RefCell::new(VecDeque::new()));
         let to = said.clone();
         let bot = Bot::new(self.shared.clone(), name, script, move |output| to.borrow_mut().push_back(output))?;
         let (credentials, options) = account(name.to_owned());
         let id = self.driver.add(credentials, options);
-        self.members.push(Member { name: name.to_owned(), id, bot, said });
-        Ok(())
+        self.members.insert(id, Member { name: name.to_owned(), bot, said });
+        Ok(id)
     }
 
     /// Passes on what happens to the scripts, or waits until `timeout` for something to happen.
-    pub fn turn(&mut self, timeout: Duration) -> Result<()> {
-        for id in self.driver.turn(timeout)? {
+    /// Returns those that something happened to.
+    pub fn turn(&mut self, timeout: Duration) -> Result<Vec<SessionId>> {
+        let touched = self.driver.turn(timeout)?;
+        for &id in &touched {
             let Some(session) = self.driver.session_mut(id) else { continue };
-            let member = self.members.iter_mut().find(|m| m.id == id);
-            match member {
+            match self.members.get_mut(&id) {
                 Some(member) => while let Some(event) = session.next_event() {
+                    self.ticks += (event == Event::Tick) as u64;
                     member.bot.handle(session, &event);
                 },
                 None => while session.next_event().is_some() {},
             }
         }
-        Ok(())
+        Ok(touched)
     }
 
     /// Why a character is not coming back, if so.
@@ -84,7 +91,7 @@ impl Fleet {
             self.turn(Duration::from_millis(50))?;
         }
         for &id in ids {
-            self.members.retain(|m| m.id != id);
+            self.members.remove(&id);
             self.driver.remove(id);
         }
         Ok(())
@@ -94,15 +101,24 @@ impl Fleet {
 /// Plays characters by one script until it ends for all of them.
 pub fn run(driver: Driver, file: &str, names: &[&str]) -> Result {
     let source = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let (bare, _) = usage();
     let mut fleet = Fleet::new(driver);
     for name in names {
         fleet.add(name, Some((file, &source)))?;
     }
     let mut failed = 0;
+    let mut waiting: BTreeSet<_> = fleet.members.keys().copied().collect();
+    // Logging in costs far more than playing, so what counts starts when everyone is in.
+    let mut begin = None;
+    let mut cost = String::new();
     while !fleet.members.is_empty() {
-        fleet.turn(Duration::from_millis(200))?;
+        let touched = fleet.turn(Duration::from_millis(200))?;
         let mut ended = Vec::new();
-        for member in &fleet.members {
+        for id in touched {
+            let Some(member) = fleet.members.get(&id) else { continue };
+            if *member.bot.status() != Status::Waiting {
+                waiting.remove(&id);
+            }
             while let Some(output) = member.hear() {
                 if let Output::Print(line) = output {
                     println!("{}: {line}", member.name);
@@ -111,19 +127,29 @@ pub fn run(driver: Driver, file: &str, names: &[&str]) -> Result {
             let end = match member.bot.status() {
                 Status::Done => Some(Ok(())),
                 Status::Failed(why) => Some(Err(why.clone())),
-                Status::Waiting | Status::Running => fleet.lost(member.id).map(Err),
+                Status::Waiting | Status::Running => fleet.lost(id).map(Err),
             };
             if let Some(end) = end {
                 if let Err(why) = end {
                     eprintln!("{}: {why}", member.name);
                     failed += 1;
                 }
-                ended.push(member.id);
+                waiting.remove(&id);
+                ended.push(id);
             }
+        }
+        if begin.is_none() && waiting.is_empty() {
+            begin = Some((fleet.ticks, usage().1));
+        }
+        if let (false, true, Some((ticks, cpu))) = (ended.is_empty(), cost.is_empty(), begin) {
+            let (rss, now) = usage();
+            let each = (now - cpu).as_secs_f64() * 1e6 / (fleet.ticks - ticks).max(1) as f64;
+            cost = format!("{} bots: {each:.1} us per bot and tick, {} KiB per bot", names.len(), (rss - bare) / names.len() as i64);
         }
         if !ended.is_empty() {
             fleet.log_out(&ended)?;
         }
     }
+    eprintln!("{cost}");
     if failed == 0 { Ok(()) } else { Err(format!("{failed} of {} scripts failed", names.len()).into()) }
 }
