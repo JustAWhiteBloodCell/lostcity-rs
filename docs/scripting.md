@@ -16,6 +16,12 @@ Scripts are Lua 5.4. They play characters without drawing anything, as many as y
 
 ## Your first script
 
+This needs the `lc` command and a world to play in:
+
+    harness/setup.sh                        # once: fetches and builds a world of one's own
+    harness/world.sh start
+    cargo build --release                   # makes target/release/lc
+
 Save this as `hello.lua`:
 
 ```lua
@@ -36,8 +42,8 @@ Run it, with one name for each character that is to play it:
     lc run hello.lua anna
     lc run hello.lua anna ben carl
 
-`LC_PASSWORD` is their password. `--host`, `--web` and `--game` before `run` choose another world than
-the private one. The program ends when the script has ended for all characters, and logs them out.
+The private world makes new characters by itself. Elsewhere, `LC_PASSWORD` is their
+password, and `--host`, `--web` and `--game` before `run` choose the world. The program ends when the script has ended for all characters, and logs them out.
 
 There are three things to know:
 
@@ -59,8 +65,9 @@ sdk.waitForCondition(function(state)                    -- until something holds
 end, 10000)                                             -- an error if that takes over 10 seconds
 ```
 
-- Every `bot` job waits by itself, for a tick at least (but `bot.dismissBlockingUI` only if there is something). `sdk.send...` does not wait: the server has
-  the request, but what comes of it shows a tick or two later.
+- Every `bot` job waits by itself, for a tick at least. Only `bot.dismissBlockingUI` does not if there is
+  nothing to dismiss. `sdk.send...` never waits: the server has the request, but what comes of it shows a
+  tick or two later.
 - **Times are in milliseconds**, and pass in ticks.
 - **Do not count on time alone.** Wait for what you want to see, not for as long as it usually takes.
 - All bots take turns. One that runs for a whole second without waiting is stopped with an error.
