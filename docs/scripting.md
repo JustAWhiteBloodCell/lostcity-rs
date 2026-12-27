@@ -548,7 +548,8 @@ second when first asked for. Going up to a floor is for the script: `bot.interac
 | `sdk.sendPrivateMessage(name, text)` | once, in private |
 | `sdk.sendCommand(text)` | `"tele 0,50,50,22,18"`, where the world allows it |
 
-Of all that comes in chat, 200 messages are kept. Texts from the game have type 0.
+Of all that comes in chat, 200 messages are kept. Texts from the game have type 0. What players say comes with stars for bad
+language and addresses, as in the original client.
 
 ### Bank
 

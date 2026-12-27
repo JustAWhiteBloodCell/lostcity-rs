@@ -37,7 +37,7 @@ mod quiet {
     use lc_client::Event;
 
     #[derive(Default)]
-    pub struct Ear;
+    pub struct Ear {}
 
     impl Ear {
         pub fn hear(&mut self, _: &Event) {}

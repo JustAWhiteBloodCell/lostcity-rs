@@ -1,4 +1,4 @@
-use crate::{Archive, CacheError, FileIndex, MapSource, Scene, WorldMap, config::Configs, interface::Interfaces, unpack_file};
+use crate::{Archive, CacheError, FileIndex, MapSource, Scene, WordFilter, WorldMap, config::Configs, interface::Interfaces, unpack_file};
 use lc_io::JagFile;
 use std::{
     any::Any,
@@ -15,6 +15,8 @@ pub struct Archives {
     pub config: Vec<u8>,
     pub interface: Vec<u8>,
     pub versionlist: Vec<u8>,
+    /// Without it nothing is known to be bad language.
+    pub wordenc: Option<Vec<u8>>,
 }
 
 pub enum SceneLookup {
@@ -31,6 +33,7 @@ pub struct Assets {
     pub config: Configs,
     pub interfaces: Interfaces,
     pub index: FileIndex,
+    pub words: WordFilter,
     /// Inflated map files. `None` marks one that the server does not have.
     maps: Mutex<HashMap<u16, Option<Arc<[u8]>>>>,
     /// Scenes that some session still uses.
@@ -54,6 +57,7 @@ impl Assets {
             config: Configs::load(&JagFile::new(archives.config)?)?,
             interfaces: Interfaces::load(&JagFile::new(archives.interface)?)?,
             index: FileIndex::load(&JagFile::new(archives.versionlist)?)?,
+            words: archives.wordenc.map(|w| WordFilter::load(&JagFile::new(w)?)).transpose()?.unwrap_or_default(),
             maps: Mutex::default(),
             scenes: Mutex::default(),
             things: Mutex::default(),

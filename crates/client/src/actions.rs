@@ -379,7 +379,7 @@ impl Session {
             w.p1(effect as i32);
             w.data.extend(&packed);
         });
-        let shown = text::unpack_chat(&packed);
+        let shown = self.assets.words.filter(&text::unpack_chat(&packed));
         let until = self.now + 150;
         self.game.me.entity.say(shown.clone(), colour, effect, until);
         let name = self.game.me.name().to_owned();
@@ -402,7 +402,7 @@ impl Session {
             w.p8(hash);
             w.data.extend(&packed);
         });
-        self.message(MessageKind::PrivateTo, text::screen_name_of(hash), text::unpack_chat(&packed));
+        self.message(MessageKind::PrivateTo, text::screen_name_of(hash), self.assets.words.filter(&text::unpack_chat(&packed)));
         if self.game.chat_modes[1] == 2 {
             self.set_chat_modes([self.game.chat_modes[0], 1, self.game.chat_modes[2]]);
         }

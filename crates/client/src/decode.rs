@@ -209,7 +209,7 @@ impl Session {
                     }
                     g.private_ids.push_back(message);
                     let kind = if (1..=3).contains(&staff) { MessageKind::StaffPrivateFrom(staff) } else { MessageKind::PrivateFrom };
-                    self.message(kind, text::screen_name_of(from), text::unpack_chat(body));
+                    self.message(kind, text::screen_name_of(from), self.assets.words.filter(&text::unpack_chat(body)));
                 }
             }
             CHAT_FILTER_SETTINGS => g.chat_modes = [r.g1() as u8, r.g1() as u8, r.g1() as u8],
@@ -617,7 +617,7 @@ impl Session {
             let packed = r.gdata(len);
             let ignored = staff <= 1 && g.ignores.contains(&text::to_userhash(player.name()));
             if player.appearance.is_some() && !ignored {
-                let text = text::unpack_chat(packed);
+                let text = self.assets.words.filter(&text::unpack_chat(packed));
                 let kind = if (1..=3).contains(&staff) { MessageKind::StaffPublic(staff) } else { MessageKind::Public };
                 player.entity.say(text.clone(), colour, effect, now + 150);
                 let message = (kind, player.name().to_owned(), text);

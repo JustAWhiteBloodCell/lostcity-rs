@@ -435,7 +435,7 @@ mod tests {
     fn assets() -> Option<Arc<Assets>> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.harness/engine/data/pack/client");
         let get = |name| fs::read(dir.join(name)).map_err(|_| eprintln!("skipped: no {name} in {}", dir.display())).ok();
-        let archives = Archives { checksums: [0; 9], config: get("config")?, interface: get("interface")?, versionlist: get("versionlist")? };
+        let archives = Archives { checksums: [0; 9], config: get("config")?, interface: get("interface")?, versionlist: get("versionlist")?, wordenc: None };
         Some(Arc::new(Assets::new(archives).unwrap()))
     }
 

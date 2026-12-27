@@ -126,7 +126,7 @@ pub fn load_checksums(world: &World) -> Result<[i32; 9], FetchError> {
 /// Downloads what a session needs, or takes it from disk if the server still has the same.
 pub fn load_assets(world: &World, files: &Files, checksums: [i32; 9]) -> Result<Assets, FetchError> {
     let get = |i: usize| files.archive(world, ARCHIVES[i], checksums[i]);
-    Ok(Assets::new(Archives { checksums, config: get(2)?, interface: get(3)?, versionlist: get(5)? })?)
+    Ok(Assets::new(Archives { checksums, config: get(2)?, interface: get(3)?, versionlist: get(5)?, wordenc: Some(get(7)?) })?)
 }
 
 /// Any other archive (`title`, `media`, `textures`, `sounds`), for a frontend.

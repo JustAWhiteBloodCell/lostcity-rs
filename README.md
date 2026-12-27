@@ -52,7 +52,6 @@ camera.
 
 ## Not ported
 
-- The filter for bad language.
 - What the original reports or does against bots: mouse, camera and focus tracking, and its random
   drifting of the camera, the map and the map's symbols.
 - The debug commands of the client itself, such as `::fps`.

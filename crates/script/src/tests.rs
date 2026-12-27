@@ -14,7 +14,7 @@ struct Fixture {
 fn fixture() -> Option<Fixture> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.harness/engine/data/pack/client");
     let get = |name| fs::read(dir.join(name)).map_err(|_| eprintln!("skipped: no {name} in {}", dir.display())).ok();
-    let archives = Archives { checksums: [0; 9], config: get("config")?, interface: get("interface")?, versionlist: get("versionlist")? };
+    let archives = Archives { checksums: [0; 9], config: get("config")?, interface: get("interface")?, versionlist: get("versionlist")?, wordenc: None };
     let credentials = Credentials { username: "test".into(), password: "test".into() };
     let session = Session::new(Arc::new(Assets::new(archives).unwrap()), credentials, Options::default());
     Some(Fixture { session, shared: Rc::default() })

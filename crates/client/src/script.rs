@@ -123,7 +123,7 @@ mod tests {
         let (Ok(config), Ok(interface), Ok(versionlist)) = (read("config"), read("interface"), read("versionlist")) else {
             return eprintln!("skipped: no {pack}");
         };
-        let assets = Arc::new(Assets::new(Archives { checksums: [0; 9], config, interface, versionlist }).unwrap());
+        let assets = Arc::new(Assets::new(Archives { checksums: [0; 9], config, interface, versionlist, wordenc: None }).unwrap());
         let mut session = Session::new(assets.clone(), Credentials { username: "a".into(), password: "b".into() }, Options::default());
         let game = &mut *session.game;
 
