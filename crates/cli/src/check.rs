@@ -224,7 +224,7 @@ fn items(p: &mut Player, id: SessionId, _: &str) -> Result {
     p.act(id, |s| s.command("give coins 1234"))?;
     p.until("coins", id, 5, |s, _| count(s.game(), COINS) == 1234)?;
     let from = slot(p.game(id)?, COINS).ok_or("no slot")?;
-    p.act(id, |s| s.inv_move(INVENTORY, from, 20, false))?;
+    p.act(id, |s| s.inv_move(INVENTORY, from, 20, false, false))?;
     p.act(id, |s| s.command("give bread"))?;
     p.until("bread", id, 5, |s, _| count(s.game(), BREAD) == 2)?;
     if slot(p.game(id)?, COINS) != Some(20) {

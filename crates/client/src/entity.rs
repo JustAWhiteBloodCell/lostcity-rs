@@ -317,7 +317,7 @@ pub struct Appearance {
 }
 
 /// How many choices there are for hair, torso, legs, feet and skin colour.
-pub(crate) const COLOURS: [u8; 5] = [12, 16, 16, 6, 8];
+pub const COLOURS: [u8; 5] = [12, 16, 16, 6, 8];
 
 impl Appearance {
     pub(crate) fn decode(data: &[u8], config: &Configs) -> Option<Self> {

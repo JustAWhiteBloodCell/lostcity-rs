@@ -14,7 +14,8 @@ const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DI
   check             play through a series of checks (the world must allow debug commands)
   swarm N [SECS]    run N sessions that wander about, and report what they cost
   shot NAME STEP... log in as NAME and follow steps such as 'tab 3', 'say hi', 'do CHEAT',
-                    'close', 'wait TICKS' and 'shot FILE.png'";
+                    'close', 'wait TICKS', 'move X Y', 'click X Y', 'menu X Y' (right button),
+                    'drag X Y TO_X TO_Y', 'type TEXT' and 'shot FILE.png'";
 
 fn run() -> Result {
     let mut world = World { host: "127.0.0.1".into(), web_port: 18888, game_port: 43694 };

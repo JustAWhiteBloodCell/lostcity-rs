@@ -1,10 +1,13 @@
 //! Keeps the scene of a renderer in step with the game of a session.
 
-use crate::camera::{Camera, Eye};
-use lc_cache::{Assets, Loc, Scene};
+use crate::{
+    Art,
+    camera::{Camera, Eye},
+};
+use lc_cache::{Assets, Layer, Loc, Scene};
 use lc_client::{Appearance, Entity, Game, GroundItem, LocChange, MapAnim, Player, Projectile, Session, Target};
 use lc_render::{
-    Body, BodySpot, Build, Canvas, CarriedLoc, Look, Mobile, MobileKind, Motion, Outfit, Palette, RenderAssets, Renderer, Terrain, View, World, load_locs, missing_models,
+    Body, BodySpot, Build, Canvas, CarriedLoc, Look, Mobile, MobileKind, Motion, Outfit, Palette, RenderAssets, Renderer, Sprite, Terrain, View, World, load_locs, missing_models,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -111,6 +114,10 @@ enum Source {
 
 /// What drawing needs besides the session.
 pub(crate) struct Tools<'a> {
+    pub art: &'a Art,
+    /// Where the mouse is on the canvas, and where to walk to.
+    pub mouse: Option<(i32, i32)>,
+    pub click: Option<(i32, i32)>,
     pub renderer: &'a mut Renderer,
     pub palette: &'a Palette,
     pub models: &'a RenderAssets,
@@ -125,6 +132,12 @@ pub(crate) struct Stage {
     pub world: Option<World>,
     changes: Vec<LocChange>,
     items: Vec<GroundItem>,
+    /// The map of a level, with its symbols. Drawn again when a loc changes.
+    pub map: Sprite,
+    pub symbols: Vec<(u8, u8, u8)>,
+    mapped: Option<u8>,
+    /// The tile that a click fell on in the last frame, within the build area.
+    pub clicked: Option<(u8, u8)>,
     /// Loc animations up to this cycle have been started.
     moved: i64,
     /// Cycles since the scene was last drawn.
@@ -178,12 +191,12 @@ impl Stage {
             yaw: eye.yaw,
             top_level,
             level: game.level,
-            mouse: None,
-            click: None,
+            mouse: tools.mouse,
+            click: tools.click,
             cycle: session.cycle() as i32,
             varps: &game.varps,
         };
-        tools.renderer.draw_world(canvas, tools.palette, tools.models, &session.assets().config, &mut world, &view, &mut self.mobiles);
+        self.clicked = tools.renderer.draw_world(canvas, tools.palette, tools.models, &session.assets().config, &mut world, &view, &mut self.mobiles);
         tools.renderer.pen.animate_textures(elapsed as u32, tools.palette);
         self.world = Some(world);
         for (mobile, source) in self.mobiles.iter().zip(&self.sources) {
@@ -235,6 +248,7 @@ impl Stage {
                 }
             }
             self.changes = shown().copied().collect();
+            self.mapped = None;
             refresh = true;
         }
 
@@ -253,6 +267,19 @@ impl Stage {
                 }
             }
             self.items.clone_from(&game.ground_items);
+        }
+
+        for m in game.loc_motions.iter().filter(|m| m.start > self.moved) {
+            if let Some(tile) = local(m.level, m.x, m.z) {
+                world.animate_loc(&mut build, tile, Layer::of_shape(m.shape), m.shape, m.angle, m.anim);
+            }
+        }
+        self.moved = game.loc_motions.last().map_or(self.moved, |m| self.moved.max(m.start));
+
+        if self.mapped != Some(game.level) {
+            self.map = world.draw_map(tools.palette, config, game.level, &tools.art.map_scenes);
+            self.symbols = world.map_functions(config, game.level);
+            self.mapped = Some(game.level);
         }
         true
     }

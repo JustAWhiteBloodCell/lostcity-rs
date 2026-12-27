@@ -183,13 +183,15 @@ impl Session {
         Some((*self.game.ui.inventory(component).get(slot as usize)?)?.id)
     }
 
-    /// Moves an item to another slot, either swapping or inserting.
-    pub fn inv_move(&mut self, component: u16, from: u16, to: u16, insert: bool) {
+    /// Moves an item to another slot, either swapping or inserting. With `replace`, what was there
+    /// disappears; the interface decides that.
+    pub fn inv_move(&mut self, component: u16, from: u16, to: u16, insert: bool, replace: bool) {
         if let Some(inv) = self.game.ui.inventories.get_mut(&component)
             && (from.max(to) as usize) < inv.len()
         {
             let (from, to) = (from as usize, to as usize);
             match insert {
+                _ if replace => inv[to] = inv[from].take(),
                 false => inv.swap(from, to),
                 true if from < to => inv[from..=to].rotate_left(1),
                 true => inv[to..=from].rotate_right(1),
@@ -288,6 +290,16 @@ impl Session {
         self.out.p4(count);
     }
 
+    /// Leaves a request for a number unanswered, as the client does when something else is clicked.
+    pub fn cancel_count(&mut self) {
+        self.game.ui.count_dialog = false;
+    }
+
+    /// Adds a line to the chat that only the player sees.
+    pub fn notice(&mut self, text: &str) {
+        self.message(MessageKind::Game, String::new(), text.into());
+    }
+
     pub fn close_modal(&mut self) {
         self.out.op(CLOSE_MODAL);
         self.game.ui.open(None, None, None);
@@ -347,7 +359,15 @@ impl Session {
         let until = self.now + 150;
         self.game.me.entity.say(shown.clone(), colour, effect, until);
         let name = self.game.me.name().to_owned();
-        self.message(MessageKind::Public, name, shown);
+        let kind = match self.game.staff_level {
+            level @ 1..=2 => MessageKind::StaffPublic(level),
+            _ => MessageKind::Public,
+        };
+        self.message(kind, name, shown);
+        // Whoever talks wants to see the answers: "off" becomes "hide".
+        if self.game.chat_modes[0] == 2 {
+            self.set_chat_modes([3, self.game.chat_modes[1], self.game.chat_modes[2]]);
+        }
     }
 
     pub fn message_friend(&mut self, name: &str, message: &str) {
@@ -359,6 +379,9 @@ impl Session {
             w.data.extend(&packed);
         });
         self.message(MessageKind::PrivateTo, text::screen_name_of(hash), text::unpack_chat(&packed));
+        if self.game.chat_modes[1] == 2 {
+            self.set_chat_modes([self.game.chat_modes[0], 1, self.game.chat_modes[2]]);
+        }
     }
 
     /// Public, private and trade filter.
@@ -373,7 +396,22 @@ impl Session {
         let g: &mut Game = &mut self.game;
         let limit = if g.members { 200 } else { 100 };
         let name = text::screen_name_of(hash);
-        if hash == 0 || g.friends.len() >= limit || g.friends.iter().any(|f| f.hash == hash) || g.ignores.contains(&hash) || name == g.me.name() {
+        if hash == 0 {
+            return false;
+        }
+        let refusal = if g.friends.len() >= limit {
+            "Your friendlist is full. Max of 100 for free users, and 200 for members".into()
+        } else if g.friends.iter().any(|f| f.hash == hash) {
+            format!("{name} is already on your friend list")
+        } else if g.ignores.contains(&hash) {
+            format!("Please remove {name} from your ignore list first")
+        } else if name == g.me.name() {
+            return false;
+        } else {
+            String::new()
+        };
+        if !refusal.is_empty() {
+            self.notice(&refusal);
             return false;
         }
         g.friends.push(Friend { hash, name, world: 0 });
@@ -393,8 +431,22 @@ impl Session {
 
     pub fn add_ignore(&mut self, name: &str) -> bool {
         let hash = text::to_userhash(name);
+        let name = text::screen_name_of(hash);
         let g = &mut *self.game;
-        if hash == 0 || g.ignores.len() >= 100 || g.ignores.contains(&hash) || g.friends.iter().any(|f| f.hash == hash) {
+        if hash == 0 {
+            return false;
+        }
+        let refusal = if g.ignores.len() >= 100 {
+            "Your ignore list is full. Max of 100 hit".into()
+        } else if g.ignores.contains(&hash) {
+            format!("{name} is already on your ignore list")
+        } else if g.friends.iter().any(|f| f.hash == hash) {
+            format!("Please remove {name} from your friend list first")
+        } else {
+            String::new()
+        };
+        if !refusal.is_empty() {
+            self.notice(&refusal);
             return false;
         }
         g.ignores.push(hash);

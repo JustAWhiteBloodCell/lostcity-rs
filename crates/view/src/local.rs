@@ -1,5 +1,6 @@
 //! What a player has going on at the screen that the server knows nothing about.
 
+use crate::menu::Menu;
 use lc_client::Design;
 use std::collections::HashMap;
 
@@ -36,6 +37,12 @@ pub(crate) enum Aim {
     None,
     Item { slot: Slot, id: u16, name: String },
     Spell { component: u16, mask: u16, prompt: String },
+}
+
+impl Aim {
+    pub fn is_spell(&self) -> bool {
+        matches!(self, Aim::Spell { .. })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -81,6 +88,7 @@ pub(crate) struct Local {
     /// A slot that was just clicked, and for how many more cycles it shows that.
     pub pressed: Option<(Slot, i32)>,
     pub aim: Aim,
+    pub menu: Option<Menu>,
     /// Animated models in open interfaces.
     pub frames: HashMap<u16, Frame>,
     pub design: Option<Design>,
@@ -103,6 +111,7 @@ impl Default for Local {
             cross: None,
             pressed: None,
             aim: Aim::None,
+            menu: None,
             frames: HashMap::new(),
             design: None,
             typed: String::new(),

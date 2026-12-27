@@ -4,9 +4,9 @@ use crate::{Result, check::Player};
 use lc_cache::{Archive, Assets, unpack_file};
 use lc_client::{Session, Status};
 use lc_io::{JagFile, crc32};
-use lc_net::{Driver, Files, OnDemand, World, load_archive};
+use lc_net::{Driver, Files, OnDemand, World, SessionId, load_archive};
 use lc_render::RenderAssets;
-use lc_view::{Art, HEIGHT, View, WIDTH};
+use lc_view::{Art, Button, HEIGHT, View, WIDTH};
 use std::{
     collections::HashMap,
     fmt::Write,
@@ -82,6 +82,32 @@ impl Studio {
         Ok(Studio { view, models, service })
     }
 
+    /// Lets the game run for a moment and then draws it.
+    fn settle(&mut self, p: &mut Player, id: SessionId) -> Result {
+        let end = Instant::now() + Duration::from_millis(100);
+        p.until("settling", id, 10, |_, _| Instant::now() >= end)?;
+        let assets = p.driver.assets().clone();
+        let session = p.driver.session_mut(id).ok_or("no session")?;
+        self.draw(&assets, |v| {
+            v.draw(session);
+        })
+    }
+
+    /// Presses a mouse button at a point and lets it go, there or elsewhere.
+    fn click(&mut self, p: &mut Player, id: SessionId, button: Button, points: &[i32]) -> Result {
+        let &[x, y, ref to @ ..] = points else { return Err("needs a point".into()) };
+        self.view.mouse_move(x, y);
+        self.settle(p, id)?;
+        p.act(id, |s| self.view.mouse_down(s, button))?;
+        self.settle(p, id)?;
+        if let &[x, y] = to {
+            self.view.mouse_move(x, y);
+            self.settle(p, id)?;
+        }
+        p.act(id, |s| self.view.mouse_up(s))?;
+        self.settle(p, id)
+    }
+
     /// Repeats a drawing until it no longer lacks any models.
     fn draw<T>(&mut self, assets: &Assets, mut draw: impl FnMut(&mut View) -> T) -> Result<T> {
         loop {
@@ -93,6 +119,10 @@ impl Studio {
             self.service.fetch(&assets.index, &wanted, |_, id, data| self.models.add_model(id, data.and_then(|d| unpack_file(&d)).as_deref()))?;
         }
     }
+}
+
+fn numbers(text: &str) -> Result<Vec<i32>> {
+    Ok(text.split(' ').map(str::parse).collect::<std::result::Result<_, _>>()?)
 }
 
 /// Logs in and takes the given steps. `harness/reference.sh` understands the same ones, except for
@@ -117,6 +147,19 @@ pub fn run(world: &World, files: &Files, driver: Driver, name: &str, script: &[&
             "say" => p.act(id, |s| s.say(rest))?,
             "do" => p.act(id, |s| s.command(rest))?,
             "close" => p.act(id, Session::close_modal)?,
+            "move" => {
+                if let [x, y] = numbers(rest)?[..] {
+                    studio.view.mouse_move(x, y);
+                }
+                studio.settle(&mut p, id)?;
+            }
+            "click" | "drag" => studio.click(&mut p, id, Button::Left, &numbers(rest)?)?,
+            "menu" => studio.click(&mut p, id, Button::Right, &numbers(rest)?)?,
+            "type" => {
+                // Ends with the enter key.
+                p.act(id, |s| rest.chars().chain(['\n']).for_each(|c| studio.view.type_char(s, c)))?;
+                studio.settle(&mut p, id)?;
+            }
             "shot" => {
                 let session = p.driver.session_mut(id).ok_or("no session")?;
                 studio.draw(&assets, |v| {

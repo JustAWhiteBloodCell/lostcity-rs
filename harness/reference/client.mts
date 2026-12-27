@@ -88,6 +88,8 @@ const stubs: [RegExp, string][] = [
 const load = async (file: string): Promise<any> => await import(pathToFileURL(path.join(SRC, file + '.ts')).href);
 const { Client } = await load('client/Client');
 const { ClientProt } = await load('io/ClientProt');
+// Even the middle of the tint for the map's sprites changes black a little.
+for (const file of ['Pix8', 'Pix32']) (await load(`graphics/${file}`)).default.prototype.rgbAdjust = () => {};
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function until(what: string, seconds: number, done: () => boolean) {
     for (const end = Date.now() + seconds * 1000; !done(); await sleep(20)) {
@@ -99,6 +101,16 @@ async function until(what: string, seconds: number, done: () => boolean) {
 }
 
 const client = new Client(10, false, true);
+// The symbols on the map are moved a few tiles at random, unless the numbers fit no direction.
+// The first four numbers colour its walls.
+const build = client.minimapBuildBuffer;
+client.minimapBuildBuffer = (level: number) => {
+    const random = Math.random;
+    let calls = 0;
+    Math.random = () => (calls++ < 4 ? 0.5 : 1);
+    build.call(client, level);
+    Math.random = random;
+};
 await until('loading', 40, () => client.b12 && client.minimapMaskLineLengths[150] > 0 && client.redstone1 && client.compassMaskLineLengths[16] > 0);
 await sleep(200);
 await client.login(name, 'harness', false);
@@ -112,21 +124,27 @@ for (const step of steps) {
         client.activeIcon = Number(rest);
         client.redrawSide = client.redrawIcons = true;
     } else if (verb === 'close') client.closeModal();
-    else if (verb === 'do' || verb === 'say') {
+    else if (['do', 'say', 'type'].includes(verb)) {
         for (const c of (verb === 'do' ? '::' : '') + rest + '\n') {
             client.keyQueue[client.keyQueueWritePos] = c.charCodeAt(0);
             client.keyQueueWritePos = (client.keyQueueWritePos + 1) & 0x7f;
         }
-    } else if (verb === 'move' || verb === 'click' || verb === 'menu') {
-        const [x, y] = words.map(Number);
-        const event = { button: verb === 'menu' ? 2 : 0 };
-        if (verb === 'move') [client.mouseX, client.mouseY] = [x, y];
-        else {
-            client.mouseDown(x, y, event);
-            await sleep(100);
-            client.mouseUp(x, y, event);
-        }
         await sleep(100);
+    } else if (['move', 'click', 'drag', 'menu'].includes(verb)) {
+        const [x, y, toX, toY] = words.map(Number);
+        const event = { button: verb === 'menu' ? 2 : 0 };
+        [client.mouseX, client.mouseY] = [x, y];
+        await sleep(100);
+        if (verb !== 'move') {
+            client.mouseDown(x, y, event);
+            await sleep(150);
+            if (verb === 'drag') {
+                [client.mouseX, client.mouseY] = [toX, toY];
+                await sleep(100);
+            }
+            client.mouseUp(client.mouseX, client.mouseY, event);
+            await sleep(100);
+        }
     } else if (verb === 'shot') {
         // Against bots, the original slowly drifts these around.
         for (const k of ['macroCameraX', 'macroCameraZ', 'macroCameraAngle', 'macroMinimapAngle', 'macroMinimapZoom']) client[k] = 0;
