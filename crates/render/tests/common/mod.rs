@@ -53,6 +53,7 @@ pub fn backdrop(width: usize, height: usize) -> Canvas {
 }
 
 /// The recorded hashes. Every one must be matched before [`Golden::finish`].
+#[derive(Default)]
 pub struct Golden {
     want: HashMap<String, (u32, usize)>,
     matched: usize,

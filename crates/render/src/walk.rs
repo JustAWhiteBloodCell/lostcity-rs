@@ -10,9 +10,11 @@ use crate::ground::{Ground, NO_COLOUR, QuickGround, average_colour, shaded_avera
 use crate::mobile::{Mobile, Poser};
 use crate::occlude::{Occlusion, REACH, View};
 use crate::raster::{Raster, TexturePlane, Triangle};
+use crate::replay::key;
 use crate::world::{Decor, LocModel, ObjPile, SpriteModel, World, side};
 use lc_cache::config::Configs;
 use lc_cache::SIZE;
+use std::sync::Arc;
 
 const END: i32 = SIZE as i32;
 
@@ -84,21 +86,27 @@ impl Painter<'_> {
 
     /// Draws a loc at a point relative to the camera.
     fn loc(&mut self, model: &mut LocModel, yaw: i32, at: [i32; 3], typecode: i32) {
-        let model = match model {
-            LocModel::Still(model) => &*model,
+        let (model, frame) = match model {
+            LocModel::Still(model) => (&*model, 0),
             LocModel::Anim(anim) => {
-                let Some(model) = anim.model(self.assets, self.config, self.cycle, self.varps) else { return };
-                model
+                let Some((model, frame)) = anim.model(self.assets, self.config, self.cycle, self.varps) else { return };
+                (model, frame)
             }
             LocModel::Unlit(_) => return,
         };
-        self.scratch.draw_in_world(&mut self.raster, self.picker, &(&**model).into(), yaw, &self.eye, at, typecode);
+        let key = key(&(Arc::as_ptr(model) as usize, at, yaw, typecode, frame));
+        if !self.raster.pen.reuse(key, self.picker.mouse) {
+            self.scratch.draw_in_world(&mut self.raster, self.picker, &(&**model).into(), yaw, &self.eye, at, typecode, key);
+        }
     }
 
     fn mobile(&mut self, mobile: &mut Mobile, at: [i32; 3]) {
-        let (yaw, typecode) = (mobile.yaw, mobile.typecode);
+        let (yaw, typecode, key) = (mobile.yaw, mobile.typecode, mobile.key());
+        if self.raster.pen.reuse(key, self.picker.mouse) {
+            return;
+        }
         if let Some(posed) = self.poser.pose(self.assets, self.config, mobile) {
-            self.scratch.draw_in_world(&mut self.raster, self.picker, &posed, yaw, &self.eye, at, typecode);
+            self.scratch.draw_in_world(&mut self.raster, self.picker, &posed, yaw, &self.eye, at, typecode, key);
         }
     }
 
@@ -109,8 +117,11 @@ impl Painter<'_> {
                 obj.model = self.assets.obj(self.config, obj.id, obj.count);
             }
             if let Some(model) = &obj.model {
-                let posed = Posed { pick_by_bounds: true, ..(&**model).into() };
-                self.scratch.draw_in_world(&mut self.raster, self.picker, &posed, 0, &self.eye, at, pile.typecode);
+                let key = key(&(Arc::as_ptr(model) as usize, at, pile.typecode));
+                if !self.raster.pen.reuse(key, self.picker.mouse) {
+                    let posed = Posed { pick_by_bounds: true, ..(&**model).into() };
+                    self.scratch.draw_in_world(&mut self.raster, self.picker, &posed, 0, &self.eye, at, pile.typecode, key);
+                }
             }
         }
     }
@@ -168,12 +179,12 @@ impl Painter<'_> {
         }
     }
 
-    fn quick_ground(&mut self, ground: &QuickGround, heights: [i32; 4], (x, z): (i32, i32)) {
+    /// Draws a tile, unless a corner is too close.
+    fn quick_ground(&mut self, ground: &QuickGround, heights: [i32; 4], (x, z): (i32, i32)) -> Option<()> {
         let mut view = [[0; 3]; 4];
         let mut screen = [(0, 0); 4];
         for (i, (dx, dz)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
-            let Some(point) = self.project([(x + dx) << 7, heights[i], (z + dz) << 7]) else { return };
-            (view[i], screen[i]) = point;
+            (view[i], screen[i]) = self.project([(x + dx) << 7, heights[i], (z + dz) << 7])?;
         }
         self.raster.pen.transparency = 0;
         let [sw, se, _, nw] = view;
@@ -185,14 +196,14 @@ impl Painter<'_> {
             };
             self.ground_face(corners.map(|i| screen[i]), corners.map(|i| ground.colours[i]), ground.texture, (x, z), plane);
         }
+        Some(())
     }
 
-    fn ground(&mut self, ground: &Ground, tile: (i32, i32)) {
+    fn ground(&mut self, ground: &Ground, tile: (i32, i32)) -> Option<()> {
         let mut view = [[0; 3]; 6];
         let mut screen = [(0, 0); 6];
         for (i, &point) in ground.points.iter().enumerate() {
-            let Some(point) = self.project(point) else { return };
-            (view[i], screen[i]) = point;
+            (view[i], screen[i]) = self.project(point)?;
         }
         self.raster.pen.transparency = 0;
         for face in &ground.faces {
@@ -203,6 +214,7 @@ impl Painter<'_> {
             };
             self.ground_face(corners.map(|i| screen[i]), face.colours, face.texture, tile, plane);
         }
+        Some(())
     }
 }
 
@@ -391,11 +403,18 @@ impl Walk<'_> {
         if self.scratch.occlusion.ground_hidden(&self.world.relief.heights, home, x, z) {
             return false;
         }
-        if let Some(quick) = &square.quick {
-            self.painter.quick_ground(quick, self.world.relief.corners(home, x, z), (x, z));
-        } else if let Some(ground) = &square.ground {
-            self.painter.ground(ground, (x, z));
+        let pen = &mut self.painter.raster.pen;
+        // Which tile was clicked shows only when it is drawn.
+        if self.painter.click.is_none() && pen.reuse(index as u64, None) {
+            return true;
         }
+        pen.open(index as u64);
+        let drawn = match (&square.quick, &square.ground) {
+            (Some(quick), _) => self.painter.quick_ground(quick, self.world.relief.corners(home, x, z), (x, z)),
+            (_, Some(ground)) => self.painter.ground(ground, (x, z)),
+            _ => None,
+        };
+        self.painter.raster.pen.close(None, true, drawn.is_some());
         true
     }
 

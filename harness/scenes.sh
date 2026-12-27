@@ -17,7 +17,7 @@ scenes[tabs]='tab 2|wait 1|drag 735 300 735 400|shot quests|click 735 214|shot s
 # Chat modes, friends, talking and reporting, out of earshot of the others.
 scenes[social]='do tele 0,52,60,10,56|wait 3|menu 50 485|move 60 460|shot modes|move 300 200|click 455 485|wait 1|shot report|close|wait 1|tab 8|click 595 460|shot adding|type Zezima|wait 2|shot added|menu 595 245|shot friendmenu|move 20 20|type hello world|wait 1|shot said|type red:wave:look at this|wait 1|shot coloured|drag 487 380 487 366|shot chatscroll'
 # Walking by clicking on the ground and on the map.
-scenes[walk]='do tele 0,52,60,20,20|wait 4|shot before|click 300 260|shot cross|wait 5|shot walked|click 648 50|wait 1|shot flag|wait 14|shot mapped|menu 300 200|shot menu|move 5 5|wait 1|shot closed'
+scenes[walk]='do tele 0,52,60,20,20|wait 14|shot before|click 300 260|shot cross|wait 5|shot walked|click 648 50|wait 1|shot flag|wait 14|shot mapped|menu 300 200|shot menu|move 5 5|wait 1|shot closed'
 # Places where little moves. The camera takes a while to settle after a change of height.
 scenes[places]='do tele 0,50,53,20,20|wait 4|shot varrock|do tele 0,52,60,20,20|wait 4|shot wild|do tele 0,46,52,30,30|wait 4|shot falador|do tele 1,50,50,8,20|wait 14|shot upstairs|do tele 0,50,50,20,20|wait 14|shot lumbridge'
 # Damage, health, overheads and a shop full of things.

@@ -8,6 +8,7 @@ use crate::model::Model;
 use crate::occlude::Visibility;
 use crate::palette::Palette;
 use crate::raster::{Pen, Raster};
+use crate::replay::Replay;
 use crate::tables::Turn;
 use crate::walk::{Painter, Walk, WalkScratch};
 use crate::world::World;
@@ -58,6 +59,8 @@ pub struct Renderer {
     walk: WalkScratch,
     placed: Vec<u32>,
     visibility: Option<Arc<Visibility>>,
+    replay: Option<Box<Replay>>,
+    changed: bool,
 }
 
 /// For scenes on a canvas of 512 by 334.
@@ -82,6 +85,8 @@ impl Renderer {
             walk: WalkScratch::default(),
             placed: Vec::new(),
             visibility,
+            replay: None,
+            changed: true,
         }
     }
 
@@ -101,7 +106,17 @@ impl Renderer {
         let limit = SIZE as i32 * 128 - 1;
         let camera = [view.camera[0].clamp(0, limit), view.camera[1], view.camera[2].clamp(0, limit)];
         let (pitch, top) = (view.pitch.clamp(128, 383), view.top_level.min(3));
-        canvas.clear();
+        let clip = canvas.clip();
+        let whole = (clip.x1, clip.y1) == (canvas.width(), canvas.height());
+        self.pen.replay = self.replay.take().filter(|r| r.fits(canvas)).or_else(|| Some(Box::new(Replay::new(canvas.width(), canvas.height())))).filter(|_| whole);
+        let scrolls = self.pen.scrolls();
+        if let Some(replay) = &mut self.pen.replay {
+            let pair = |a: i32, b: i32| (a as u32 as u64) << 32 | b as u32 as u64;
+            let [textures, brightness] = palette.version();
+            replay.begin([pair(camera[0], camera[2]), pair(camera[1], pitch), pair(view.yaw, top as i32), world.version, textures, brightness], scrolls);
+        } else {
+            canvas.clear();
+        }
         self.pen.centre(canvas);
         self.picker.mouse = view.mouse;
         self.picker.picked.clear();
@@ -132,7 +147,25 @@ impl Renderer {
         for &id in self.placed.iter().rev() {
             world.remove_sprite(id);
         }
+        self.changed = match self.pen.replay.take() {
+            Some(mut replay) => {
+                let changed = replay.finish(canvas, palette, &mut self.pen);
+                self.replay = Some(replay);
+                changed
+            }
+            None => true,
+        };
         clicked
+    }
+
+    /// Draws all of the next scene anew, and until then takes less memory.
+    pub fn forget(&mut self) {
+        self.replay = None;
+    }
+
+    /// Whether the last scene looks different from the one before it.
+    pub fn changed(&self) -> bool {
+        self.changed
     }
 
     /// Typecodes of what the mouse was on in the last scene, in drawing order.

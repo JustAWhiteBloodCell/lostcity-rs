@@ -118,8 +118,18 @@ impl ModelScratch {
     }
 
     /// Draws a model in the world. `at` is relative to the camera. If the mouse is on it and
-    /// `typecode` is positive, that is added to what was picked.
-    pub fn draw_in_world(&mut self, raster: &mut Raster, picker: &mut Picker, posed: &Posed, yaw: i32, eye: &Eye, at: [i32; 3], typecode: i32) {
+    /// `typecode` is positive, that is added to what was picked. `key` stands for all of that except
+    /// the mouse.
+    pub fn draw_in_world(&mut self, raster: &mut Raster, picker: &mut Picker, posed: &Posed, yaw: i32, eye: &Eye, at: [i32; 3], typecode: i32, key: u64) {
+        raster.pen.open(key);
+        let mut pick = None;
+        let clipped = self.draw_in_view(raster, picker, posed, yaw, eye, at, typecode, &mut pick);
+        // Where the near plane cuts a face, its transparency depends on what was drawn before.
+        raster.pen.close(pick, !clipped, false);
+    }
+
+    /// Returns whether it reaches in front of the near plane.
+    fn draw_in_view(&mut self, raster: &mut Raster, picker: &mut Picker, posed: &Posed, yaw: i32, eye: &Eye, at: [i32; 3], typecode: i32, area: &mut Option<[i32; 4]>) -> bool {
         let bounds = posed.bounds;
         let clip = raster.canvas.clip();
         let (half_width, half_height) = (clip.x1 / 2, clip.y1 / 2);
@@ -130,26 +140,28 @@ impl ModelScratch {
         let (radius_cos, radius_sin) = (scale(bounds.radius, eye.pitch.cos), scale(bounds.radius, eye.pitch.sin));
         let max_z = mid_z + radius_cos;
         if max_z <= NEAR || mid_z >= FAR {
-            return;
+            return false;
         }
         let (left, right) = ((mid_x - bounds.radius) << 9, (mid_x + bounds.radius) << 9);
         if left / max_z >= half_width || right / max_z <= -half_width {
-            return;
+            return false;
         }
         let bottom = (mid_y + radius_sin) << 9;
         let top = (mid_y - (radius_sin + scale(bounds.above, eye.pitch.cos))) << 9;
         if bottom / max_z <= -half_height || top / max_z >= half_height {
-            return;
+            return false;
         }
         let mut clipped = mid_z - (radius_cos + scale(bounds.above, eye.pitch.sin)) <= NEAR;
 
         let mut pick = None;
-        if let Some(mouse) = picker.mouse.filter(|_| typecode > 0) {
+        if typecode > 0 {
             let min_z = (mid_z - radius_cos).max(NEAR);
             let spread = |mid: i32, low: i32, high: i32| if mid > 0 { (low / max_z, high / min_z) } else { (low / min_z, high / max_z) };
             let ((left, right), (top, bottom)) = (spread(mid_x, left, right), spread(mid_y, top, bottom));
-            let (x, y) = (mouse.0 - raster.pen.origin_x, mouse.1 - raster.pen.origin_y);
-            if x > left && x < right && y > top && y < bottom {
+            let (ox, oy) = (raster.pen.origin_x, raster.pen.origin_y);
+            let (left, top, right, bottom) = (left + ox, top + oy, right + ox, bottom + oy);
+            *area = Some([left, top, right, bottom]);
+            if let Some(mouse) = picker.mouse.filter(|&(x, y)| x > left && x < right && y > top && y < bottom) {
                 if posed.pick_by_bounds {
                     picker.push(typecode);
                 } else {
@@ -180,6 +192,7 @@ impl ModelScratch {
             }
         }
         self.draw_faces(raster, posed, clipped, pick);
+        clipped
     }
 
     fn reserve(&mut self, posed: &Posed) {

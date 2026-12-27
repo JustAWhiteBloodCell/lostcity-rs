@@ -3,6 +3,7 @@
 
 use crate::canvas::Canvas;
 use crate::palette::{Palette, TEXTURES, Texels};
+use crate::replay::{FLOWING, Replay};
 use crate::tables::{SPAN_RECIPROCAL, div};
 
 /// Screen corners of a triangle.
@@ -42,7 +43,6 @@ pub struct TexturePlane {
 }
 
 /// Drawing state that outlives a triangle.
-#[derive(Debug, Clone)]
 pub struct Pen {
     /// Where the view axis meets the canvas.
     pub origin_x: i32,
@@ -54,15 +54,21 @@ pub struct Pen {
     /// Rows by which each texture has scrolled, in 128ths of its height.
     scroll: [u8; TEXTURES],
     pub(crate) drawn: [bool; TEXTURES],
+    /// Rows to draw, from the first up to before the last.
+    pub(crate) rows: (i32, i32),
+    /// Where triangles go instead of the canvas, while there is one.
+    pub(crate) replay: Option<Box<Replay>>,
 }
 
 impl Default for Pen {
     fn default() -> Self {
-        Pen { origin_x: 0, origin_y: 0, transparency: 0, smooth: false, scroll: [0; TEXTURES], drawn: [false; TEXTURES] }
+        Pen { origin_x: 0, origin_y: 0, transparency: 0, smooth: false, scroll: [0; TEXTURES], drawn: [false; TEXTURES], rows: Pen::ALL_ROWS, replay: None }
     }
 }
 
 impl Pen {
+    pub(crate) const ALL_ROWS: (i32, i32) = (0, i32::MAX);
+
     pub fn new(canvas: &Canvas) -> Self {
         let mut pen = Pen::default();
         pen.centre(canvas);
@@ -74,9 +80,40 @@ impl Pen {
         (self.origin_x, self.origin_y) = (canvas.width() / 2, canvas.height() / 2);
     }
 
+    pub(crate) fn scrolls(&self) -> [u8; 2] {
+        FLOWING.map(|id| self.scroll[id])
+    }
+
+    /// Copies something from the last frame, if it is sure to look the same.
+    pub(crate) fn reuse(&mut self, key: u64, mouse: Option<(i32, i32)>) -> bool {
+        let Some((transparency, flows)) = self.replay.as_mut().and_then(|r| r.reuse(key, mouse)) else { return false };
+        self.transparency = transparency.unwrap_or(self.transparency);
+        for (i, id) in FLOWING.into_iter().enumerate() {
+            self.drawn[id] |= flows >> i & 1 != 0;
+        }
+        true
+    }
+
+    /// Starts on something that can be told apart by a key.
+    pub(crate) fn open(&mut self, key: u64) {
+        if let Some(replay) = &mut self.replay {
+            replay.open(key);
+        }
+    }
+
+    /// Ends it. `fixed` is whether only the key and the camera decide what it looks like, and `pick`
+    /// the area in which the mouse may be on it. `sets` is whether it set the transparency; if it drew
+    /// anything, it did.
+    pub(crate) fn close(&mut self, pick: Option<[i32; 4]>, fixed: bool, sets: bool) {
+        let transparency = self.transparency;
+        if let Some(replay) = &mut self.replay {
+            replay.close(pick, fixed, transparency, sets);
+        }
+    }
+
     /// Moves the water and lava textures on, if they were drawn since the last call.
     pub fn animate_textures(&mut self, ticks: u32, palette: &Palette) {
-        for id in [17, 24] {
+        for id in FLOWING {
             if std::mem::take(&mut self.drawn[id]) && !palette.low_detail() {
                 let rows = palette.source_height(id).map_or(0, |h| 128 / h.max(1) as u32);
                 self.scroll[id] = (self.scroll[id] as u32).wrapping_add(ticks.wrapping_mul(2 * rows)) as u8 & 0x7f;
@@ -102,9 +139,9 @@ fn step<const N: usize>(value: &mut Edge<N>, by: &Edge<N>, rows: i32) {
 }
 
 /// Walks a triangle from top to bottom and calls `span(row, left, right)` for each row in
-/// `0..bottom`. `at` holds the corner values as fixed point.
+/// `0..bottom` that is also one of `wanted`. `at` holds the corner values as fixed point.
 #[inline(always)]
-fn walk<const N: usize>(mut y: [i32; 3], at: [Edge<N>; 3], bottom: i32, mut span: impl FnMut(i32, &Edge<N>, &Edge<N>)) {
+fn walk<const N: usize>(mut y: [i32; 3], at: [Edge<N>; 3], bottom: i32, wanted: (i32, i32), mut span: impl FnMut(i32, &Edge<N>, &Edge<N>)) {
     let slope = |from: usize, to: usize| -> Edge<N> {
         std::array::from_fn(|k| div(at[to][k].wrapping_sub(at[from][k]), y[to].wrapping_sub(y[from])))
     };
@@ -140,7 +177,15 @@ fn walk<const N: usize>(mut y: [i32; 3], at: [Edge<N>; 3], bottom: i32, mut span
         upper_by[0] >= long_by[0]
     };
     for (rows, bend, bend_by) in [(y[p]..y[m], &mut upper, &upper_by), (y[m]..y[end], &mut lower, &qr)] {
-        for row in rows {
+        if rows.is_empty() {
+            continue;
+        }
+        let skip = (wanted.0.min(rows.end) - rows.start).max(0);
+        if skip > 0 {
+            step(&mut long, &long_by, skip);
+            step(bend, bend_by, skip);
+        }
+        for row in rows.start + skip..rows.end.min(wanted.1) {
             if long_left {
                 span(row, &long, bend);
             } else {
@@ -215,10 +260,14 @@ impl Raster<'_> {
     }
 
     pub(crate) fn flat_clip(&mut self, t: &Triangle, rgb: u32, clip: bool) {
+        if let Some(replay) = &mut self.pen.replay {
+            return replay.flat(t, rgb, self.pen.transparency, clip);
+        }
+        let rows = self.pen.rows;
         let (width, right, bottom) = (self.canvas.width(), self.right(), self.canvas.clip().y1);
         let alpha = self.pen.transparency as u32;
         let pixels = &mut self.canvas.pixels[..];
-        walk(t.y, t.x.map(|x| [x << 16]), bottom, |y, &[l], &[r]| {
+        walk(t.y, t.x.map(|x| [x << 16]), bottom, rows, |y, &[l], &[r]| {
             let (mut l, mut r) = (l >> 16, r >> 16);
             if clip {
                 (l, r) = (l.max(0), r.min(right));
@@ -233,12 +282,16 @@ impl Raster<'_> {
     }
 
     pub(crate) fn gouraud_clip(&mut self, t: &Triangle, hsl: [i32; 3], clip: bool) {
+        if let Some(replay) = &mut self.pen.replay {
+            return replay.gouraud(t, hsl, self.pen.transparency, clip);
+        }
+        let rows = self.pen.rows;
         let (width, right, bottom) = (self.canvas.width(), self.right(), self.canvas.clip().y1);
         let alpha = self.pen.transparency as u32;
         let (palette, run) = (self.palette, if self.pen.smooth { 1 } else { 4 });
         let pixels = &mut self.canvas.pixels[..];
         let at = std::array::from_fn(|i| [t.x[i] << 16, hsl[i] << 15]);
-        walk(t.y, at, bottom, |y, &[l, cl], &[r, cr]| {
+        walk(t.y, at, bottom, rows, |y, &[l, cl], &[r, cr]| {
             let (mut l, mut r, mut colour, to) = (l >> 16, r >> 16, cl >> 7, cr >> 7);
             if l >= r {
                 return;
@@ -282,6 +335,9 @@ impl Raster<'_> {
         let palette = self.palette;
         let Some(texels) = palette.texture(texture) else { return };
         self.pen.drawn[texture] = true;
+        if let Some(replay) = &mut self.pen.replay {
+            return replay.textured(t, shade, plane, texture, clip);
+        }
         let scroll = (self.pen.scroll[texture] as i32) << 7;
         match (palette.low_detail(), texels.opaque) {
             (false, true) => self.texture_kind::<128, true>(t, shade, plane, texels, scroll, clip),
@@ -301,11 +357,11 @@ impl Raster<'_> {
         clip: bool,
     ) {
         let (width, right, bottom) = (self.canvas.width(), self.right(), self.canvas.clip().y1);
-        let (origin_x, origin_y) = (self.pen.origin_x, self.pen.origin_y);
+        let (origin_x, origin_y, rows) = (self.pen.origin_x, self.pen.origin_y, self.pen.rows);
         let pixels = &mut self.canvas.pixels[..];
         let texture = Gradients::new(plane);
         let at = std::array::from_fn(|i| [t.x[i] << 16, shade[i] << 16]);
-        walk(t.y, at, bottom, |y, &[l, sl], &[r, sr]| {
+        walk(t.y, at, bottom, rows, |y, &[l, sl], &[r, sr]| {
             let (mut l, mut r, mut shade, to) = (l >> 16, r >> 16, sl >> 8, sr >> 8);
             if l >= r {
                 return;

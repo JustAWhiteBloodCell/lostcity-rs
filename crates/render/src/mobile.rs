@@ -4,10 +4,11 @@ use crate::anim::AnimFrame;
 use crate::assets::{Outfit, RenderAssets};
 use crate::draw::Posed;
 use crate::model::Model;
+use crate::replay::key;
 use lc_cache::config::Configs;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Look {
     Npc(u16),
     Player(Outfit),
@@ -16,7 +17,7 @@ pub enum Look {
 }
 
 /// The animations of a body, as sequence ids and indices into them. -1 means none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Motion {
     pub anim: i32,
     pub anim_frame: i32,
@@ -35,7 +36,7 @@ impl Default for Motion {
 }
 
 /// A spot animation on a body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BodySpot {
     pub id: u16,
     /// Index into its sequence.
@@ -44,7 +45,7 @@ pub struct BodySpot {
 }
 
 /// A loc drawn as part of a player.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CarriedLoc {
     pub id: u16,
     pub shape: u8,
@@ -59,7 +60,7 @@ pub struct CarriedLoc {
     pub max_tile: (i32, i32),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Body {
     pub look: Look,
     pub motion: Motion,
@@ -71,7 +72,7 @@ pub struct Body {
     pub reaches: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MobileKind {
     Body(Body),
     /// `frame` is an index into the sequence of the spot animation, here and below.
@@ -100,6 +101,11 @@ pub struct Mobile {
 impl Mobile {
     pub fn new(kind: MobileKind) -> Self {
         Mobile { kind, x: 0, y: 0, z: 0, yaw: 0, typecode: -1, height: 200, extent: 1000 }
+    }
+
+    /// Stands for everything that decides what it looks like.
+    pub(crate) fn key(&self) -> u64 {
+        key(&(self.kind, [self.x, self.y, self.z, self.yaw, self.typecode]))
     }
 }
 

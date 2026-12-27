@@ -126,6 +126,11 @@ impl Palette {
 }
 
 impl Palette {
+    /// Stands for everything that decides its colours.
+    pub(crate) fn version(&self) -> [u64; 2] {
+        [Arc::as_ptr(&self.textures) as usize as u64, self.brightness.to_bits() ^ self.low_detail as u64]
+    }
+
     /// The palette of a texture at this brightness.
     fn texture_colours(&self, image: &IndexedSprite) -> Vec<u32> {
         let mut colours: Vec<u32> = image.palette.iter().map(|&c| gamma(c, self.brightness)).collect();

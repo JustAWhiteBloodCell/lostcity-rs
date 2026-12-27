@@ -273,7 +273,7 @@ fn models_match_the_reference() {
             let yaw = r.range(0, 4) * 512 + r.range(0, 2);
             let posed = Posed { pick_by_bounds: obj, ..(&*m).into() };
             let mut raster = Raster { canvas: &mut canvas, palette: &s.palette, pen: &mut s.renderer.pen };
-            s.renderer.scratch.draw_in_world(&mut raster, &mut picker, &posed, yaw, &eye, at, i + 1);
+            s.renderer.scratch.draw_in_world(&mut raster, &mut picker, &posed, yaw, &eye, at, i + 1, 0);
         }
         s.golden.image(&format!("world/{n}"), &canvas);
         s.golden.check(&format!("world/{n}/picked"), std::iter::once(picker.picked.len() as i32).chain(picker.picked));

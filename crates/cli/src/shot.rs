@@ -2,7 +2,7 @@
 
 use crate::{Result, art, check::Player};
 use lc_cache::{Archive, Assets, unpack_file};
-use lc_client::{Session, Status};
+use lc_client::{CYCLE_MS, Session, Status};
 use lc_io::crc32;
 use lc_net::{Driver, Files, OnDemand, SessionId, World};
 use lc_render::RenderAssets;
@@ -150,6 +150,21 @@ pub fn run(world: &World, files: &Files, driver: Driver, name: &str, script: &[&
                     v.draw(session);
                 })?;
                 fs::write(rest, png(WIDTH, HEIGHT, studio.view.screen()))?;
+            }
+            "time" => {
+                // Frames at the usual pace, so that everything moves as it does in a window.
+                let frames: u32 = rest.parse()?;
+                studio.settle(&mut p, id)?;
+                let mut spent = Duration::ZERO;
+                for _ in 0..frames {
+                    let next = Instant::now() + Duration::from_millis(CYCLE_MS);
+                    let session = p.driver.session_mut(id).ok_or("no session")?;
+                    let start = Instant::now();
+                    studio.view.draw(session);
+                    spent += start.elapsed();
+                    p.until("next frame", id, 10, |_, _| Instant::now() >= next)?;
+                }
+                println!("{:.2} ms per frame", spent.as_secs_f64() * 1000.0 / frames as f64);
             }
             "interface" => {
                 let (root, file) = rest.split_once(' ').ok_or("interface ID FILE.png")?;

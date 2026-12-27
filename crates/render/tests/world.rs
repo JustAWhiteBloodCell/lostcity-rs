@@ -56,7 +56,7 @@ impl Game {
         sources
     }
 
-    fn scene(&self, golden: &mut Golden, renderer: &mut Renderer, palette: &Palette, name: &str, place: usize) {
+    fn scene(&self, golden: &mut Golden, renderer: &mut Renderer, palette: &Palette, name: &str, place: usize, steps: u32) {
         let Game { assets, config, landmarks, .. } = self;
         let (x, z, level) = PLACES[place];
         let zone = (x >> 3, z >> 3);
@@ -64,6 +64,8 @@ impl Game {
         let sources = self.sources(zone);
         let mut r = Rng(place as u32 + 1);
         let mut cycle = 1000;
+        let mut full = Renderer::default();
+        let mut parts = 0;
         let cast = Cast::new(config);
 
         let only = World::only_level(palette.low_detail(), level, &sources);
@@ -217,30 +219,79 @@ impl Game {
                 golden.check(&format!("{name}/picked"), std::iter::once(renderer.picked().len() as i32).chain(renderer.picked().iter().copied()));
                 golden.check(&format!("{name}/clicked"), clicked.map_or([-1; 2], |(x, z)| [x as i32, z as i32]));
                 golden.check(&format!("{name}/heights"), mobiles.iter().flat_map(|m| [m.extent, m.height]));
+
+                // From the same place, little by little, which must look as if all of it was drawn.
+                if steps > 0 {
+                    full.draw_world(&mut Canvas::new(512, 334), palette, assets, config, &mut world, &view, &mut mobiles.clone());
+                    full.pen.animate_textures(1 + again, palette);
+                }
+                for step in 0..steps {
+                    for m in &mut mobiles {
+                        match r.range(0, 12) {
+                            0 => m.x += r.range(-200, 200),
+                            1 => m.yaw = r.range(0, 2048),
+                            2 => m.y -= 10,
+                            _ => {}
+                        }
+                    }
+                    if step == 3 {
+                        let gone = r.range(0, mobiles.len() as i32) as usize;
+                        mobiles.remove(gone);
+                    }
+                    cycle += r.range(0, 12);
+                    let mouse = mouse.filter(|_| step != 1).map(|(x, y)| (x + 40 * (step as i32 / 2), y));
+                    let view = View { camera, pitch, yaw, top_level, level, mouse, click: click.filter(|_| step == 2), cycle, varps: &varps };
+                    let mut copy = mobiles.clone();
+                    let mut whole = Canvas::new(512, 334);
+                    full.forget();
+                    let expected = full.draw_world(&mut whole, palette, assets, config, &mut world, &view, &mut copy);
+                    let clicked = renderer.draw_world(&mut canvas, palette, assets, config, &mut world, &view, &mut mobiles);
+                    assert!(canvas.pixels() == whole.pixels(), "{name}, step {step}");
+                    assert_eq!((clicked, renderer.picked()), (expected, full.picked()), "{name}, step {step}");
+                    renderer.pen.animate_textures(1, palette);
+                    full.pen.animate_textures(1, palette);
+                    parts += !renderer.changed() as u32;
+                }
                 camera[0] += r.range(-60, 60);
                 camera[2] += r.range(-60, 60);
             }
         }
         maps(golden, &world, "changed");
+        assert_eq!(steps > 0, parts > 0, "a scene without changes should be recognised");
         assert!(assets.take_wanted().is_empty());
     }
 }
 
-#[test]
-fn scenes_match_the_reference() {
+fn load() -> Option<(Game, Vec<Palette>)> {
     let (Some((assets, config)), Some(palettes), Some(maps), Some(list)) = (game(), palettes(), CacheFiles::open(4), jag("versionlist"))
     else {
-        return;
+        return None;
     };
     let media = jag("media").unwrap();
     let landmarks = (0..).map_while(|n| IndexedSprite::load(&media, "mapscene", n)).collect();
     let game = Game { assets, config, index: FileIndex::load(&list).unwrap(), maps, landmarks };
+    Some((game, palettes.into()))
+}
+
+#[test]
+fn scenes_match_the_reference() {
+    let Some((game, palettes)) = load() else { return };
     let mut golden = Golden::load("world.txt");
     for (palette, detail) in palettes.iter().zip(["high", "low"]) {
         let mut renderer = Renderer::default();
         for place in 0..PLACES.len() {
-            game.scene(&mut golden, &mut renderer, palette, &format!("{detail}/{place}"), place);
+            game.scene(&mut golden, &mut renderer, palette, &format!("{detail}/{place}"), place, 0);
         }
     }
     golden.finish();
+}
+
+/// A renderer that saw the frame before draws the same as one that did not.
+#[test]
+fn unchanged_parts_are_right() {
+    let Some((game, palettes)) = load() else { return };
+    // The comparison is with a full drawing, so what this records does not matter.
+    for place in 0..PLACES.len() {
+        game.scene(&mut Golden::default(), &mut Renderer::default(), &palettes[0], &format!("steps/{place}"), place, 6);
+    }
 }

@@ -21,6 +21,7 @@ mod occlude;
 mod palette;
 mod raster;
 mod renderer;
+mod replay;
 mod sprite;
 mod tables;
 mod terrain;

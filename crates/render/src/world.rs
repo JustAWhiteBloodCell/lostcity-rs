@@ -9,7 +9,10 @@ use crate::occlude::Occluder;
 use crate::terrain::{LEVELS, Relief, is_tile};
 use lc_cache::config::{Configs, SeqType};
 use lc_cache::{Layer, SIZE};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 pub(crate) const NONE: u16 = u16::MAX;
 /// How many things of any size may overlap on one tile.
@@ -81,8 +84,8 @@ impl LocAnim {
         LocAnim { id, shape, angle, corners, seq, frame: 0, since, extent: 1000, model: None }
     }
 
-    /// Moves on to the current time and returns what to draw, if anything.
-    pub fn model(&mut self, assets: &RenderAssets, config: &Configs, cycle: i32, varps: &[i32]) -> Option<&Arc<Model>> {
+    /// Moves on to the current time and returns what to draw, if anything, and the frame that is.
+    pub fn model(&mut self, assets: &RenderAssets, config: &Configs, cycle: i32, varps: &[i32]) -> Option<(&Arc<Model>, i32)> {
         let mut frame = -1;
         if let Some(seq) = config.seqs.get(self.seq as usize) {
             let mut elapsed = cycle - self.since;
@@ -124,7 +127,8 @@ impl LocAnim {
         }
         let model = self.model.as_ref().map(|m| &m.2)?;
         self.extent = model.bounds.above;
-        Some(model)
+        // The loc may have changed as well, so it goes in too.
+        Some((model, frame << 16 | id as i32))
     }
 }
 
@@ -278,6 +282,14 @@ pub struct World {
     /// Set in low detail, where only one level exists.
     pub(crate) only: Option<u8>,
     pub(crate) frame: u32,
+    /// Different for every world, and after every change to one.
+    pub(crate) version: u64,
+}
+
+/// A number that no other call returns.
+fn new_version() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[inline(always)]
@@ -320,6 +332,7 @@ impl World {
             occluders: Default::default(),
             only,
             frame: 0,
+            version: new_version(),
         };
         let base = only.unwrap_or(0) as usize;
         for x in 0..SIZE as i32 {
@@ -533,6 +546,7 @@ impl World {
     /// Does nothing on the outermost tiles, which never have locs, and for levels that a low-detail
     /// scene leaves out.
     pub fn change_loc(&mut self, build: &mut Build, (level, x, z): (u8, u8, u8), layer: Layer, new: Option<(u16, u8, u8)>) {
+        self.version = new_version();
         let last = SIZE as u8 - 2;
         if !(1..=last).contains(&x) || !(1..=last).contains(&z) || level as usize >= LEVELS || self.only.is_some_and(|only| only != level) {
             return;
@@ -564,6 +578,7 @@ impl World {
     /// Plays an animation once on the loc of one layer of a tile, if there is one. `shape` and `angle`
     /// are what it looks like meanwhile and afterwards. `level` is the one people walk on.
     pub fn animate_loc(&mut self, build: &mut Build, (level, x, z): (u8, u8, u8), layer: Layer, shape: u8, angle: u8, seq: u16) {
+        self.version = new_version();
         // The original leaves out the last row and column, which have no far corners.
         if x.max(z) as usize >= SIZE - 1 || level as usize >= LEVELS {
             return;
@@ -609,6 +624,7 @@ impl World {
     /// others. Moves that one to the front, as the original does to its list; call this again with
     /// the same list whenever it changes or the locs under it do.
     pub fn set_objs(&mut self, config: &Configs, (level, x, z): (u8, u8, u8), pile: &mut [(u16, i32)]) {
+        self.version = new_version();
         let (x, z, level) = (x as i32, z as i32, level as usize);
         if !is_tile(x, z) || level >= LEVELS {
             return;
