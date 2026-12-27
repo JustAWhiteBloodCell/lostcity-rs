@@ -12,7 +12,8 @@ case "${1:-status}" in
 start)
     alive && { echo "already running"; exit 0; }
     mkdir -p engine/data/config
-    # Loopback only in spirit: private ports, no login server, no rate limits, no file watchers.
+    # The engine listens on every interface; private ports keep it apart from other worlds.
+    # No login server, no rate limits, no file watchers.
     cat > engine/data/config/world.json <<J
 {"web":{"port":$WEB,"managementPort":$MGMT},
  "node":{"port":$GAME,"debug":true,"production":false,"maxConnected":2000,"rateLimitAddressLogin":0,"rateLimitDeviceLogin":0},

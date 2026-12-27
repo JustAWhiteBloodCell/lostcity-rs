@@ -1,7 +1,7 @@
 //! What a player can do. Each action writes the same packets as the original client.
 
 use crate::{
-    Friend, Game, Goal, MessageKind, Session,
+    Event, Friend, Game, Goal, MessageKind, Session,
     entity::COLOURS,
     find_route,
     prot::client::*,
@@ -72,6 +72,8 @@ impl Session {
         let Some(route) = find_route(map, (px - bx, pz - bz), (x - bx, z - bz), goal, nearest) else { return false };
         let (sx, sz) = route[0];
         let corners = &route[1..route.len().min(25)];
+        let end = route[route.len().min(25) - 1];
+        self.game.destination = Some((end.0 as i32 + bx, end.1 as i32 + bz));
         self.out.op(opcode);
         self.out.p1(corners.len() as i32 * 2 + 5);
         self.out.p1(run as i32);
@@ -289,6 +291,34 @@ impl Session {
     pub fn close_modal(&mut self) {
         self.out.op(CLOSE_MODAL);
         self.game.ui.open(None, None, None);
+    }
+
+    /// Opens the main interface that has a component with this client code. The client does this by
+    /// itself for the welcome screen and for reporting abuse.
+    pub(crate) fn open_own(&mut self, clientcode: u16) {
+        self.game.ui.main = self.assets.interfaces.layer_with_code(clientcode);
+        self.events.push_back(Event::Interfaces);
+    }
+
+    /// Opens the screen for reporting abuse, unless another interface is in the way.
+    pub fn open_report(&mut self) -> bool {
+        const REPORT_INPUT: u16 = 600;
+        if self.game.ui.main.is_some() {
+            return false;
+        }
+        self.close_modal();
+        self.open_own(REPORT_INPUT);
+        true
+    }
+
+    /// Remembers how far down a layer is scrolled.
+    pub fn scroll(&mut self, component: u16, position: i32) {
+        self.game.ui.entry(component as i32).scroll = Some(position);
+    }
+
+    /// Dismisses [`crate::Ui::tutorial_message`].
+    pub fn dismiss_tutorial_message(&mut self) {
+        self.game.ui.tutorial_message = None;
     }
 
     /// Shows a side tab. The tutorial wants to know when the one it flashes is clicked.

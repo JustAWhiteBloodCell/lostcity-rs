@@ -16,7 +16,7 @@ mod ui;
 pub use entity::{Anims, Appearance, Carried, Chat, Entity, ExactMove, Hit, Npc, Player, Spotanim, Step, Target};
 pub use event::{Event, LoginError, Message, MessageKind, ProtocolError};
 pub use actions::{Design, Verb};
-pub use game::{Camera, CameraTarget, Friend, Game, GroundItem, Hint, LocChange, MapAnim, PlacedLoc, Projectile, Stat};
+pub use game::{Camera, CameraTarget, Friend, Game, GroundItem, Hint, LocChange, MapAnim, PlacedLoc, Projectile, Stat, Welcome};
 pub use path::{Goal, find_route};
 pub use prot::REVISION;
 pub use session::{Credentials, Failure, Options, Session, Status, Traffic};

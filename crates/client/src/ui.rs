@@ -45,6 +45,9 @@ pub struct Ui {
     /// Whether a "click here to continue" was already answered.
     pub resumed: bool,
     pub count_dialog: bool,
+    /// The latest game message while a tutorial interface is open. It covers the chat area until
+    /// it is dismissed.
+    pub tutorial_message: Option<Box<str>>,
     pub overrides: HashMap<u16, Overrides>,
     pub inventories: HashMap<u16, Box<[Option<Item>]>>,
 }
@@ -62,6 +65,7 @@ impl Default for Ui {
             flashing_tab: None,
             resumed: false,
             count_dialog: false,
+            tutorial_message: None,
             overrides: HashMap::new(),
             inventories: HashMap::new(),
         }

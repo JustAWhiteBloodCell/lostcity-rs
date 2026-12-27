@@ -2,7 +2,7 @@
 
 use crate::{
     Appearance, Event, ExactMove, Friend, GroundItem, Hint, Item, LocChange, MapAnim, Message, MessageKind, ModelRef, Npc, Player, Projectile, Session,
-    Stat, Ui,
+    Stat, Ui, Welcome,
     entity::Carried,
     game::{CameraTarget, level_for},
     prot::server::*,
@@ -246,9 +246,22 @@ impl Session {
             SET_MULTIWAY => g.multi_combat = r.g1() == 1,
             MINIMAP_TOGGLE => g.minimap_state = r.g1() as u8,
             UPDATE_REBOOT_TIMER => g.reboot_at = Some(now + r.g2() as i64 * 30),
-            // Clients draw their own walking flag, and the welcome screen is up to a frontend.
-            UNSET_MAP_FLAG => {}
-            LAST_LOGIN_INFO => r.skip(r.remaining()),
+            UNSET_MAP_FLAG => g.destination = None,
+            LAST_LOGIN_INFO => {
+                let welcome = Welcome {
+                    last_address: r.g4() as u32,
+                    days_since_login: r.g2() as u16,
+                    days_since_recovery_change: r.g1() as u8,
+                    unread_messages: r.g2() as u16,
+                    members_elsewhere: r.g1() == 1,
+                };
+                g.welcome = Some(welcome);
+                if welcome.last_address != 0 && g.ui.main.is_none() {
+                    self.close_modal();
+                    let recovery = welcome.days_since_recovery_change != 201 || welcome.members_elsewhere;
+                    self.open_own(if recovery { 655 } else { 650 });
+                }
+            }
             SET_PLAYER_OP => {
                 let (index, priority, op) = (r.g1(), r.g1(), r.gstr());
                 if let Some(slot) = g.player_ops.get_mut((index - 1) as usize) {
@@ -326,6 +339,9 @@ impl Session {
     }
 
     pub(crate) fn message(&mut self, kind: MessageKind, sender: String, text: String) {
+        if kind == MessageKind::Game && self.game.ui.tutorial.is_some() {
+            self.game.ui.tutorial_message = Some(text.as_str().into());
+        }
         let message = Message { kind, sender, text };
         if self.options.history > 0 {
             let messages = &mut self.game.messages;

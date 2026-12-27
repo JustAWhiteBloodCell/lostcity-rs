@@ -121,6 +121,19 @@ pub struct Camera {
     pub shake: [Option<(u8, u8, u8)>; 5],
 }
 
+/// What the server says about the account right after login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Welcome {
+    /// IPv4 address of the last login, 0 if this is the first.
+    pub last_address: u32,
+    pub days_since_login: u16,
+    /// 200 if there are no recovery questions, 201 to say nothing about them.
+    pub days_since_recovery_change: u8,
+    pub unread_messages: u16,
+    /// A member on a world without member benefits.
+    pub members_elsewhere: bool,
+}
+
 /// Everything the server has told one player.
 pub struct Game {
     pub me: Player,
@@ -146,6 +159,9 @@ pub struct Game {
     /// Cycle at which the server restarts.
     pub reboot_at: Option<i64>,
     pub minimap_state: u8,
+    pub welcome: Option<Welcome>,
+    /// World tile the player was last sent to, until they arrive or the server stops them.
+    pub destination: Option<(i32, i32)>,
     pub camera: Camera,
 
     pub ui: Ui,
@@ -196,6 +212,8 @@ impl Game {
             hint: None,
             reboot_at: None,
             minimap_state: 0,
+            welcome: None,
+            destination: None,
             camera: Camera::default(),
             ui: Ui::default(),
             messages: VecDeque::new(),
@@ -350,6 +368,9 @@ impl Game {
             for change in due {
                 self.change_loc(change, now, config);
             }
+        }
+        if self.destination == Some(self.me.entity.tile()) {
+            self.destination = None;
         }
         self.projectiles.retain(|p| p.end >= now);
         // The longest effects last a few seconds; a renderer hides them earlier by frame count.
