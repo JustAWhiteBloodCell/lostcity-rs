@@ -189,7 +189,7 @@ impl Scene {
                 }
             }
         }
-        Scene { centre_zone, base, collision: collision.map(Arc::new), sources, variants: Variants::default(), locs }
+        Scene { centre_zone, base, collision: collision.map(CollisionMap::share), sources, variants: Variants::default(), locs }
     }
 
     pub fn locs(&self) -> &[Loc] {

@@ -36,7 +36,9 @@ sessions as you like, and drawing them is optional.
 map and turning figures should report 0; those have creatures and water that move on their own. The
 pictures it leaves behind show where they differ.
 
-1,500 wandering sessions took 183 KiB each and 14% of one core. A window showing one of three sessions
+1,500 wandering sessions took 77 KiB each and 8% of one core. 500 bots that ran Lua in one crowded place
+took 215 to 290 KiB each, and per bot and game tick 18 us when idle, 34 us when searching for a tree and
+an NPC every tick, and 52 us when walking about and searching; 1,500 of the latter took 58 us. A window showing one of three sessions
 took about 73 MB and 9% of one core: it only draws what changed, 1.4 to 1.5 ms per frame with a still
 camera.
 

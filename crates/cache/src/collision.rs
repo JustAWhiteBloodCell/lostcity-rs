@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+    sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError, Weak},
 };
 
 /// Width and length of a build area in tiles.
@@ -278,6 +278,12 @@ impl CollisionMap {
 
     pub fn steps(&self) -> &Steps {
         self.steps.get_or_init(|| Steps::new(&self.flags))
+    }
+
+    /// Nearly all upper floors are empty, and can be the same one.
+    pub fn share(self) -> Arc<CollisionMap> {
+        static EMPTY: LazyLock<Arc<CollisionMap>> = LazyLock::new(Arc::default);
+        if self.flags == EMPTY.flags { EMPTY.clone() } else { Arc::new(self) }
     }
 
     fn id(&self) -> u64 {

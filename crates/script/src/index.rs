@@ -7,9 +7,10 @@
 use crate::bus::Bus;
 use lc_cache::{Scene, config::Configs};
 use lc_client::{Game, PlacedLoc};
+use mlua::{ChunkMode, Function, Lua};
 use regex_lite::{Regex, RegexBuilder};
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::RefCell,
     collections::HashMap,
     rc::Rc,
     sync::{Arc, Weak},
@@ -103,12 +104,28 @@ pub struct Shared {
     pub(crate) bus: Bus,
     types: RefCell<HashMap<(Kind, Pattern, Choice), Ids>>,
     compiled: RefCell<HashMap<Pattern, Rc<Regex>>>,
-    /// The compiled prelude.
-    pub(crate) prelude: OnceCell<Vec<u8>>,
+    /// Our own Lua code, compiled.
+    chunks: RefCell<HashMap<&'static str, Rc<[u8]>>>,
     scenes: RefCell<Vec<(Weak<Scene>, Rc<LocIndex>)>>,
 }
 
 impl Shared {
+    /// Loads our own Lua code. Parsing it takes much longer than all else that a new bot needs, so that
+    /// is done once. What only helps to find mistakes in it is left out, as every bot has a copy.
+    pub(crate) fn chunk(&self, lua: &Lua, name: &'static str, source: &str) -> mlua::Result<Function> {
+        let known = self.chunks.borrow().get(name).cloned();
+        let compiled = match known {
+            Some(compiled) => compiled,
+            None => {
+                let source = lua.load(source).set_name(format!("@{name}")).into_function()?;
+                let compiled: Rc<[u8]> = source.dump(!cfg!(debug_assertions)).into();
+                self.chunks.borrow_mut().insert(name, compiled.clone());
+                compiled
+            }
+        };
+        lua.load(&compiled[..]).set_mode(ChunkMode::Binary).into_function()
+    }
+
     /// Compiling a pattern costs far more than using it.
     pub fn regex(&self, pattern: &Pattern) -> Result<Rc<Regex>, String> {
         if let Some(regex) = self.compiled.borrow().get(pattern) {

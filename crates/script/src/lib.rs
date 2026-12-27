@@ -23,6 +23,7 @@ use std::{
 };
 
 const PRELUDE: &str = include_str!("prelude.lua");
+const JOBS: &str = include_str!("jobs.lua");
 /// The session, while a script runs.
 const SESSION: &str = "session";
 /// How long a script may run before it waits. Others wait for it.
@@ -83,10 +84,10 @@ fn message_type(kind: MessageKind) -> u8 {
 /// Leaves out how the error got from Lua to here, which is of no use to who wrote the script.
 fn tidy(error: &str) -> String {
     const TRACE: &str = "\nstack traceback:";
-    let error = error.trim_start_matches("runtime error: ");
+    let error = error.trim_start_matches("runtime error: ").trim_start_matches("?:-1: ");
     let end = error.find(TRACE).and_then(|first| Some(first + TRACE.len() + error[first + TRACE.len()..].find(TRACE)?));
     let kept = &error[..end.unwrap_or(error.len())];
-    kept.lines().filter(|l| !l.starts_with("\tprelude:") && !l.starts_with("\t[C]: in")).collect::<Vec<_>>().join("\n")
+    kept.lines().filter(|l| !["\tprelude:", "\tjobs:", "\t?:"].iter().any(|own| l.starts_with(own)) && !l.starts_with("\t[C]: in")).collect::<Vec<_>>().join("\n")
 }
 
 impl Bot {
@@ -150,16 +151,12 @@ impl Bot {
             Ok(())
         })?)?;
         let main = script.map(|(file, source)| lua.load(source).set_name(format!("@{file}")).set_mode(ChunkMode::Text).into_function()).transpose()?;
-        // Parsing it takes longer than all else here.
-        let prelude = match shared.prelude.get() {
-            Some(compiled) => lua.load(&compiled[..]).set_mode(ChunkMode::Binary).into_function()?,
-            None => {
-                let prelude = lua.load(PRELUDE).set_name("@prelude").into_function()?;
-                let _ = shared.prelude.set(prelude.dump(false));
-                prelude
-            }
-        };
+        let prelude = shared.chunk(&lua, "prelude", PRELUDE)?;
+        let library = shared.clone();
+        native.set("jobs", lua.create_function(move |lua, (): ()| library.chunk(lua, "jobs", JOBS))?)?;
         let handle = prelude.call((native, main))?;
+        // Making all this leaves garbage behind.
+        lua.gc_collect()?;
         Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, late, tick: 0, wake: 0, status: Status::Waiting })
     }
 

@@ -212,7 +212,6 @@ pub struct Game {
 
 impl Game {
     pub(crate) fn new(assets: &Assets) -> Self {
-        let empty: Arc<CollisionMap> = Arc::default();
         let varps = vec![0; assets.config.varps.len()].into_boxed_slice();
         Game {
             me: Player::default(),
@@ -246,7 +245,7 @@ impl Game {
             centre_zone: (0, 0),
             base: (0, 0),
             scene: None,
-            collision: std::array::from_fn(|_| empty.clone()),
+            collision: std::array::from_fn(|_| CollisionMap::default().share()),
             loc_changes: Vec::new(),
             loc_revision: 0,
             ground_items: Vec::new(),
