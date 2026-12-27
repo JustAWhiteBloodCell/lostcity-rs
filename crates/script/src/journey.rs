@@ -12,7 +12,7 @@ const CLOSE: usize = 20;
 
 /// The way that a bot is on, and doors that it could not open.
 #[derive(Default)]
-struct Journey {
+pub(crate) struct Journey {
     route: Option<(u8, Route)>,
     /// Place on the way.
     at: usize,
@@ -21,9 +21,6 @@ struct Journey {
 }
 
 fn journey(lua: &Lua) -> Result<mlua::AppDataRefMut<'_, Journey>> {
-    if lua.app_data_ref::<Journey>().is_none() {
-        lua.set_app_data(Journey::default());
-    }
     lua.app_data_mut().ok_or_else(|| Error::runtime("already on the way"))
 }
 

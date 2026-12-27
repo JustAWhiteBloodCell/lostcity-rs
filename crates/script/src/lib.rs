@@ -131,7 +131,7 @@ impl Bot {
         let heard: Rc<RefCell<HashSet<String>>> = Rc::default();
         let hear = heard.clone();
         native.set("listen", lua.create_function(move |_, event: String| Ok(hear.borrow_mut().insert(event)))?)?;
-        lua.set_app_data(shared.clone());
+        native::remember(&lua, &shared);
         let (start, put_aside) = (deadline.clone(), late.clone());
         // Why the script that ran last was put aside. Whatever runs next gets the full time.
         native.set("late", lua.create_function(move |_, (): ()| {

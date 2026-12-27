@@ -35,7 +35,7 @@ local function distance(ax, az, bx, bz) return math.max(math.abs(ax - bx), math.
 -- Any distance on one level, opening doors on the way. Doors that do not open are left alone for half a
 -- minute, in favour of another way.
 function bot.walkTo(x, z, tolerance, options)
-    if math.type(x) ~= "integer" or math.type(z) ~= "integer" then error("walkTo needs the numbers of a tile", 2) end
+    if math.type(x) ~= "integer" or math.type(z) ~= "integer" then error("walkTo needs the numbers of a tile", 3) end
     tolerance = tolerance or 3
     local limit = options and options.timeout
     local last = sdk.getTick() + math.ceil((limit or 120000) / TICK)
@@ -200,7 +200,7 @@ function bot.skipTutorial()
     return sent(out, out and "Skipped" or "Still in the tutorial", "timeout")
 end
 function bot.waitForInventoryItem(pattern, timeout)
-    return til(timeout or 30000, function() return sdk.findInventoryItem(pattern) end) or error("waited too long for an item", 2)
+    return til(timeout or 30000, function() return sdk.findInventoryItem(pattern) end) or error("waited too long for an item", 3)
 end
 function bot.chopTree(it)
     local since, xp = sdk.getTick(), sdk.getSkillXp("Woodcutting")
@@ -208,4 +208,13 @@ function bot.chopTree(it)
     if not result.success then return result end
     local how = til(60000, function() return sdk.getSkillXp("Woodcutting") > xp and "cut" or refused(since) end)
     return how == "cut" and result or fail(result, how or "timeout", "Got no logs")
+end
+
+-- Every job takes a tick at least, so that a script which tries again and again does not hold up all bots.
+local function took(since, ...)
+    if sdk.getTick() == since then wait() end
+    return ...
+end
+for name, job in pairs(bot) do
+    if type(job) == "function" then bot[name] = function(...) return took(sdk.getTick(), job(...)) end end
 end

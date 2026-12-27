@@ -59,9 +59,6 @@ fn query(lua: &Lua, s: &mut Session, (kind, name, case, option, option_case): (S
         text => pattern((Some(String::from_lua(text, lua)?), option_case)).map_or(Choice::Any, Choice::Named),
     };
     let query = shared(lua)?.query(&s.assets().config, kind, pattern((name, case)), &option).map_err(Error::runtime)?;
-    if lua.app_data_ref::<Queries>().is_none() {
-        lua.set_app_data(Queries::default());
-    }
     let mut queries = lua.app_data_mut::<Queries>().ok_or_else(|| Error::runtime("no searches"))?;
     queries.0.push((query, None));
     Ok(queries.0.len() - 1)
@@ -99,6 +96,15 @@ fn options(lua: &Lua, ops: &[Option<Box<str>>]) -> Result<Table> {
     Ok(list)
 }
 
+/// Makes room for what a bot remembers. All of it at the start, as mlua takes nothing new while anything
+/// it has is in use.
+pub fn remember(lua: &Lua, shared: &Rc<Shared>) {
+    lua.set_app_data(shared.clone());
+    lua.set_app_data(Queries::default());
+    lua.set_app_data(Survey(RefCell::default()));
+    lua.set_app_data(crate::journey::Journey::default());
+}
+
 /// Tells how far things are and whether there is a way to them.
 pub(crate) struct Surveyor {
     base: (i32, i32),
@@ -116,9 +122,6 @@ impl Surveyor {
     /// One that was made earlier will do as long as the player and the map stay as they are.
     pub(crate) fn of(lua: &Lua, game: &Game) -> Rc<Self> {
         let (me, map) = (game.me.entity.tile(), &game.collision[game.level as usize & 3]);
-        if lua.app_data_ref::<Survey>().is_none() {
-            lua.set_app_data(Survey(RefCell::default()));
-        }
         let make = || Rc::new(Surveyor { base: game.base, level: game.level, me, map: map.clone(), reach: OnceCell::new() });
         let Some(last) = lua.app_data_ref::<Survey>() else { return make() };
         let mut last = last.0.borrow_mut();
@@ -487,7 +490,7 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
         self::shared(lua)?.matches(&Pattern { text, exact_case, literal: false }, &name).map_err(Error::runtime)
     })?)?;
     // Searches take little, but a script could make up new ones forever.
-    table.set("forget", lua.create_function(|lua, (): ()| Ok(lua.remove_app_data::<Queries>().is_some()))?)?;
+    table.set("forget", lua.create_function(|lua, (): ()| Ok(lua.app_data_mut::<Queries>().map(|mut q| *q = Queries::default()).is_some()))?)?;
     table.set("BACKPACK", BACKPACK)?;
     table.set("WORN", WORN)?;
     Ok(table)

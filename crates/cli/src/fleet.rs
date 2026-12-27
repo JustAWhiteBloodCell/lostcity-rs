@@ -110,7 +110,7 @@ pub fn run(driver: Driver, file: &str, names: &[&str]) -> Result {
     let mut waiting: BTreeSet<_> = fleet.members.keys().copied().collect();
     // Logging in costs far more than playing, so what counts starts when everyone is in.
     let mut begin = None;
-    let mut cost = String::new();
+    let (mut cost, mut most) = (String::new(), bare);
     while !fleet.members.is_empty() {
         let touched = fleet.turn(Duration::from_millis(200))?;
         let mut ended = Vec::new();
@@ -141,10 +141,12 @@ pub fn run(driver: Driver, file: &str, names: &[&str]) -> Result {
         if begin.is_none() && waiting.is_empty() {
             begin = Some((fleet.ticks, usage().1));
         }
-        if let (false, true, Some((ticks, cpu))) = (ended.is_empty(), cost.is_empty(), begin) {
+        // Measured for as long as most of them play.
+        if let (false, true, Some((ticks, cpu))) = (ended.is_empty(), 2 * fleet.members.len() > names.len(), begin) {
             let (rss, now) = usage();
+            most = most.max(rss);
             let each = (now - cpu).as_secs_f64() * 1e6 / (fleet.ticks - ticks).max(1) as f64;
-            cost = format!("{} bots: {each:.1} us per bot and tick, {} KiB per bot", names.len(), (rss - bare) / names.len() as i64);
+            cost = format!("{} bots: {each:.1} us per bot and tick, {} KiB per bot", names.len(), (most - bare) / names.len() as i64);
         }
         if !ended.is_empty() {
             fleet.log_out(&ended)?;
