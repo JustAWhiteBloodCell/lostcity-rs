@@ -1,6 +1,6 @@
 //! Breadth-first routes over the build area, in the original's order so that the server agrees.
 
-use lc_cache::{CollisionMap, SIZE};
+use lc_cache::{CollisionMap, SIZE, config::LocType};
 use std::cell::RefCell;
 
 /// When a route counts as arrived. Standing on the destination tile always does.
@@ -11,6 +11,19 @@ pub enum Goal {
     Beside { width: i32, length: i32, blocked_sides: u8 },
     /// Where a wall or wall decoration can be used.
     Wall { shape: u8, angle: u8 },
+}
+
+impl Goal {
+    /// Where to stand to use a loc.
+    pub fn of_loc(kind: &LocType, shape: u8, angle: u8) -> Goal {
+        if !matches!(shape, 10 | 11 | 22) {
+            return Goal::Wall { shape, angle };
+        }
+        let (width, length) = (kind.width as i32, kind.length as i32);
+        let sides = kind.forceapproach as u32;
+        let (width, length) = if angle & 1 == 1 { (length, width) } else { (width, length) };
+        Goal::Beside { width, length, blocked_sides: ((sides << angle & 0xf) + (sides >> (4 - angle))) as u8 }
+    }
 }
 
 struct Scratch {
@@ -90,4 +103,84 @@ pub fn find_route(map: &CollisionMap, from: (i32, i32), to: (i32, i32), goal: Go
         corners.reverse();
         Some(corners)
     })
+}
+
+/// Every tile that can be walked to from one place. Answers many questions for the price of one route.
+pub struct Reach {
+    seen: Box<[bool]>,
+}
+
+impl Reach {
+    pub fn new(map: &CollisionMap, from: (i32, i32)) -> Self {
+        let mut reach = Reach { seen: vec![false; SIZE * SIZE].into() };
+        if !Self::inside(from) {
+            return reach;
+        }
+        let mut queue = vec![from];
+        reach.seen[CollisionMap::index(from.0, from.1)] = true;
+        while let Some((x, z)) = queue.pop() {
+            for (dir, dx, dz, _) in STEPS {
+                let to = (x + dx, z + dz);
+                if Self::inside(to) && !reach.seen[CollisionMap::index(to.0, to.1)] && map.can_step(x, z, dir) {
+                    reach.seen[CollisionMap::index(to.0, to.1)] = true;
+                    queue.push(to);
+                }
+            }
+        }
+        reach
+    }
+
+    fn inside((x, z): (i32, i32)) -> bool {
+        (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&z)
+    }
+
+    /// Whether [`find_route`] would find a way.
+    pub fn reaches(&self, map: &CollisionMap, to: (i32, i32), goal: Goal) -> bool {
+        let seen = |x, z| Self::inside((x, z)) && self.seen[CollisionMap::index(x, z)];
+        let around = |width: i32, length: i32, arrives: &dyn Fn(i32, i32) -> bool| {
+            (to.0 - 1..=to.0 + width).any(|x| (to.1 - 1..=to.1 + length).any(|z| seen(x, z) && arrives(x, z)))
+        };
+        seen(to.0, to.1)
+            || match goal {
+                Goal::Tile => false,
+                Goal::Beside { width, length, blocked_sides } => around(width, length, &|x, z| map.reaches_loc(x, z, to.0, to.1, width, length, blocked_sides)),
+                Goal::Wall { shape, angle } => around(1, 1, &|x, z| map.reaches_wall(x, z, to.0, to.1, shape, angle)),
+            }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reach_agrees_with_routes() {
+        let mut map = CollisionMap::default();
+        let mut state = 7u32;
+        let mut below = |n: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (state >> 16) % n
+        };
+        for _ in 0..1500 {
+            let (x, z) = (below(104) as i32, below(104) as i32);
+            map.set_wall(x, z, below(4) as u8, below(4) as u8, false, true);
+            map.set_ground(below(104) as i32, below(104) as i32, true);
+        }
+        let from = (50, 50);
+        map.set_ground(50, 50, false);
+        let reach = Reach::new(&map, from);
+        let mut found = [0; 2];
+        for _ in 0..2000 {
+            let to = (below(104) as i32, below(104) as i32);
+            let goal = match below(3) {
+                0 => Goal::Tile,
+                1 => Goal::Beside { width: 1 + below(3) as i32, length: 1 + below(3) as i32, blocked_sides: below(16) as u8 },
+                _ => Goal::Wall { shape: below(10) as u8, angle: below(4) as u8 },
+            };
+            let ours = reach.reaches(&map, to, goal);
+            assert_eq!(ours, find_route(&map, from, to, goal, false).is_some(), "{to:?} {goal:?}");
+            found[ours as usize] += 1;
+        }
+        assert!(found[0] > 50 && found[1] > 50, "{found:?}");
+    }
 }

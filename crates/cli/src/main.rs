@@ -2,6 +2,8 @@
 
 mod art;
 mod check;
+mod fleet;
+mod mcp;
 #[cfg(feature = "window")]
 mod play;
 mod shot;
@@ -18,6 +20,10 @@ const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DI
   swarm N [SECS]    run N sessions that wander about, and report what they cost
   play NAME...      open a window on some characters, all in the game at once; F1 to F12 choose
                     which one to see and play. LC_PASSWORD is their password
+  run SCRIPT NAME...
+                    play characters by a Lua script, without drawing anything
+  mcp               let an agent start bots, run Lua in them and look at the game, by the Model
+                    Context Protocol on standard input and output
   shot NAME STEP... log in as NAME and follow steps such as 'tab 3', 'say hi', 'do CHEAT',
                     'close', 'wait TICKS', 'move X Y', 'click X Y', 'menu X Y' (right button),
                     'drag X Y TO_X TO_Y', 'type TEXT' and 'shot FILE.png'";
@@ -50,6 +56,8 @@ fn run() -> Result {
         ["swarm", n, secs] => swarm::run(connect, n.parse()?, secs.parse()?),
         #[cfg(feature = "window")]
         ["play", ref names @ ..] if !names.is_empty() => play::run(&world, &files, connect()?, names),
+        ["run", script, ref names @ ..] if !names.is_empty() => fleet::run(connect()?, script, names),
+        ["mcp"] => mcp::run(&world, &files, connect()?),
         ["shot", name, ref steps @ ..] => shot::run(&world, &files, connect()?, name, steps),
         _ => Err(USAGE.into()),
     }

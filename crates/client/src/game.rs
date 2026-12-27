@@ -302,13 +302,18 @@ impl Game {
 
     /// The type a loc currently shows as: some depend on a varbit. `None` if it shows nothing.
     pub fn resolve_loc<'a>(&self, id: u16, config: &'a Configs) -> Option<&'a LocType> {
+        config.locs.get(self.shown_loc(id, config)? as usize)
+    }
+
+    /// The id of that type.
+    pub fn shown_loc(&self, id: u16, config: &Configs) -> Option<u16> {
         let kind = config.locs.get(id as usize)?;
         if kind.multiloc.is_empty() {
-            return Some(kind);
+            return Some(id);
         }
         let bits = config.varbits.get(kind.multivarbit as usize)?;
         let value = bits.extract(*self.varps.get(bits.basevar as usize)?);
-        config.locs.get(*kind.multiloc.get(value as usize)? as usize)
+        u16::try_from(*kind.multiloc.get(value as usize)?).ok()
     }
 
     /// Replaces what blocks movement on one layer of a tile.

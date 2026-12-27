@@ -11,6 +11,7 @@ license = "MIT"
 lc-io = { path = "crates/io" }
 lc-cache = { path = "crates/cache" }
 lc-client = { path = "crates/client" }
+lc-script = { path = "crates/script" }
 lc-net = { path = "crates/net" }
 lc-render = { path = "crates/render" }
 lc-view = { path = "crates/view" }

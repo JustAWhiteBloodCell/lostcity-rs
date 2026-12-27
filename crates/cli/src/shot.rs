@@ -1,6 +1,7 @@
 //! Draws what a session sees, without needing a display.
 
 use crate::{Result, art, check::Player};
+use flate2::{Compression, write::ZlibEncoder};
 use lc_cache::{Archive, Assets, unpack_file};
 use lc_client::{CYCLE_MS, Session, Status};
 use lc_io::crc32;
@@ -9,30 +10,22 @@ use lc_render::RenderAssets;
 use lc_view::{Button, HEIGHT, View, WIDTH};
 use std::{
     collections::HashMap,
-    fmt::Write,
+    fmt::Write as _,
     fs,
+    io::Write as _,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-/// A PNG without compression: a megabyte per picture, but no dependency.
-fn png(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
+pub fn png(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((width * 3 + 1) * height);
     for row in pixels.chunks_exact(width) {
         raw.push(0);
         raw.extend(row.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
     }
-    let mut data = vec![0x78, 0x01];
-    let blocks = raw.chunks(0xffff);
-    let last = blocks.len() - 1;
-    for (i, block) in blocks.enumerate() {
-        data.push((i == last) as u8);
-        data.extend((block.len() as u16).to_le_bytes());
-        data.extend((!(block.len() as u16)).to_le_bytes());
-        data.extend(block);
-    }
-    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &v| ((a + v as u32) % 65521, (a + b + v as u32) % 65521));
-    data.extend((b << 16 | a).to_be_bytes());
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    // Writing to memory does not fail.
+    let data = encoder.write_all(&raw).and_then(|()| encoder.finish()).unwrap_or_default();
 
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut header = Vec::new();
@@ -51,14 +44,14 @@ fn png(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
 }
 
 /// A view, and what it takes to get the models it asks for.
-struct Studio {
-    view: View,
+pub struct Studio {
+    pub view: View,
     models: Arc<RenderAssets>,
     service: OnDemand,
 }
 
 impl Studio {
-    fn new(world: &World, files: &Files, driver: &Driver) -> Result<Self> {
+    pub fn new(world: &World, files: &Files, driver: &Driver) -> Result<Self> {
         let service = OnDemand::new(world.clone(), files.clone());
         let (art, models) = art::load(world, files, driver.assets())?;
         let mut view = View::new(art, models.clone());
@@ -93,7 +86,7 @@ impl Studio {
     }
 
     /// Repeats a drawing until it no longer lacks any models.
-    fn draw<T>(&mut self, assets: &Assets, mut draw: impl FnMut(&mut View) -> T) -> Result<T> {
+    pub fn draw<T>(&mut self, assets: &Assets, mut draw: impl FnMut(&mut View) -> T) -> Result<T> {
         loop {
             let result = draw(&mut self.view);
             let wanted: Vec<_> = self.models.take_wanted().into_iter().map(|id| (Archive::Model, id)).collect();

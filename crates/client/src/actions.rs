@@ -142,20 +142,8 @@ impl Session {
     /// Interacts with a loc, given its south-west tile.
     pub fn use_loc(&mut self, x: i32, z: i32, id: u16, verb: Verb) -> bool {
         let Some(loc) = self.game.find_loc(x, z, id) else { return false };
-        let goal = match loc.shape {
-            10 | 11 | 22 => {
-                let Some(kind) = self.assets.config.locs.get(id as usize) else { return false };
-                let (width, length) = (kind.width as i32, kind.length as i32);
-                let turned = loc.angle & 1 == 1;
-                let sides = kind.forceapproach as u32;
-                Goal::Beside {
-                    width: if turned { length } else { width },
-                    length: if turned { width } else { length },
-                    blocked_sides: ((sides << loc.angle & 0xf) + (sides >> (4 - loc.angle))) as u8,
-                }
-            }
-            shape => Goal::Wall { shape, angle: loc.angle },
-        };
+        let Some(kind) = self.assets.config.locs.get(id as usize) else { return false };
+        let goal = Goal::of_loc(kind, loc.shape, loc.angle);
         let reachable = self.approach((x, z), goal);
         self.interact(&LOC, verb, &[x, z, id as i32]);
         reachable

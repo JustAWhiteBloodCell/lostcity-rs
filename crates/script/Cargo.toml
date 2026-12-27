@@ -1,0 +1,15 @@
+[package]
+name = "lc-script"
+description = "Plays sessions by Lua scripts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lc-cache.workspace = true
+lc-client.workspace = true
+mlua = { version = "0.11", features = ["lua54", "vendored"] }
+regex-lite = "0.1"
+
+[lints]
+workspace = true
