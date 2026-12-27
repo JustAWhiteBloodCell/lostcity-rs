@@ -1,12 +1,12 @@
 //! Draws what a session sees, without needing a display.
 
-use crate::{Result, check::Player};
+use crate::{Result, art, check::Player};
 use lc_cache::{Archive, Assets, unpack_file};
 use lc_client::{Session, Status};
-use lc_io::{JagFile, crc32};
-use lc_net::{Driver, Files, OnDemand, World, SessionId, load_archive};
+use lc_io::crc32;
+use lc_net::{Driver, Files, OnDemand, SessionId, World};
 use lc_render::RenderAssets;
-use lc_view::{Art, Button, HEIGHT, View, WIDTH};
+use lc_view::{Button, HEIGHT, View, WIDTH};
 use std::{
     collections::HashMap,
     fmt::Write,
@@ -50,14 +50,6 @@ fn png(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
     out
 }
 
-/// The files that drawing needs on top of what every session has.
-pub fn art(world: &World, files: &Files, driver: &Driver) -> Result<(Arc<Art>, Arc<RenderAssets>)> {
-    let assets = driver.assets();
-    let jag = |name| -> Result<JagFile> { Ok(JagFile::new(load_archive(world, files, assets, name)?)?) };
-    let art = Art::load(&jag("title")?, &jag("media")?, &jag("textures")?, &assets.interfaces)?;
-    Ok((Arc::new(art), Arc::new(RenderAssets::new(assets.index.count(Archive::Model)))))
-}
-
 /// A view, and what it takes to get the models it asks for.
 struct Studio {
     view: View,
@@ -67,16 +59,8 @@ struct Studio {
 
 impl Studio {
     fn new(world: &World, files: &Files, driver: &Driver) -> Result<Self> {
-        let (art, models) = art(world, files, driver)?;
-        let mut service = OnDemand::new(world.clone(), files.clone());
-        let index = &driver.assets().index;
-        let anims: Vec<_> = (0..index.count(Archive::Anim)).map(|i| (Archive::Anim, i as u16)).collect();
-        service.fetch(index, &anims, |_, _, data| {
-            if let Some(data) = data.and_then(|d| unpack_file(&d)) {
-                models.add_anims(&data);
-            }
-        })?;
-        driver.assets().config.set_frame_delays(models.frame_delays());
+        let service = OnDemand::new(world.clone(), files.clone());
+        let (art, models) = art::load(world, files, driver.assets())?;
         let mut view = View::new(art, models.clone());
         view.set_random(|| 0.5);
         Ok(Studio { view, models, service })

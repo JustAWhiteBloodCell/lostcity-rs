@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Takes the same steps with our client and then with the original, and compares what they show:
 #   harness/both.sh NAME DIR STEP...      `shot X` writes DIR/X.ours.png, X.theirs.png and X.diff.png
-# Needs the private world and a release build of `lc`.
+# NAME can be two names with a colon between them. Needs the private world and a release build of `lc`.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 name=$1 dir=$2
@@ -18,8 +18,8 @@ for step in "$@"; do
         theirs+=("$step")
     fi
 done
-"$root/target/release/lc" shot "$name" "${ours[@]}"
-"$root/harness/reference.sh" "$name" "${theirs[@]}" | grep -v "%\|RS2 user client" || true
+"$root/target/release/lc" shot "${name%:*}" "${ours[@]}"
+"$root/harness/reference.sh" "${name#*:}" "${theirs[@]}" | grep -v "%\|RS2 user client" || true
 for shot in "${shots[@]}"; do
     printf '%s: ' "$shot"
     "$root/harness/reference.sh" compare "$dir/$shot.ours.png" "$dir/$shot.theirs.png" "$dir/$shot.diff.png"

@@ -200,6 +200,18 @@ impl Entity {
         self.preanim_route_len = 0;
     }
 
+    /// Forgets the movement that nobody watched: it is where it was going.
+    pub(crate) fn settle(&mut self, now: i64) {
+        self.abort_route();
+        self.exact = None;
+        self.fine = self.tile_centre((self.route[0].x, self.route[0].z));
+        self.yaw = self.dst_yaw;
+        self.anim_delay_move = 0;
+        if now >= self.anim_until {
+            self.anim = -1;
+        }
+    }
+
     pub(crate) fn hit(&mut self, r: &mut Reader, now: i64) {
         let (damage, kind) = (r.g1() as u8, r.g1() as u8);
         if let Some(slot) = self.hits.iter_mut().find(|h| h.until <= now) {

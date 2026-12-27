@@ -1,6 +1,9 @@
-//! `lc`: drives the client without a display, to check it against a running world and to measure it.
+//! `lc`: plays the game in a window, or drives sessions without one to check and measure the client.
 
+mod art;
 mod check;
+#[cfg(feature = "window")]
+mod play;
 mod shot;
 mod swarm;
 
@@ -13,6 +16,8 @@ pub type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DIR] COMMAND
   check             play through a series of checks (the world must allow debug commands)
   swarm N [SECS]    run N sessions that wander about, and report what they cost
+  play NAME...      open a window on some characters, all in the game at once; F1 to F12 choose
+                    which one to see and play. LC_PASSWORD is their password
   shot NAME STEP... log in as NAME and follow steps such as 'tab 3', 'say hi', 'do CHEAT',
                     'close', 'wait TICKS', 'move X Y', 'click X Y', 'menu X Y' (right button),
                     'drag X Y TO_X TO_Y', 'type TEXT' and 'shot FILE.png'";
@@ -43,14 +48,17 @@ fn run() -> Result {
         ["check"] => check::run(connect),
         ["swarm", n] => swarm::run(connect, n.parse()?, 60),
         ["swarm", n, secs] => swarm::run(connect, n.parse()?, secs.parse()?),
+        #[cfg(feature = "window")]
+        ["play", ref names @ ..] if !names.is_empty() => play::run(&world, &files, connect()?, names),
         ["shot", name, ref steps @ ..] => shot::run(&world, &files, connect()?, name, steps),
         _ => Err(USAGE.into()),
     }
 }
 
-/// An account of the private world, which creates them on first login.
+/// An account to log in with. The private world creates them on first login, with any password.
 pub fn account(name: String) -> (Credentials, Options) {
-    (Credentials { username: name, password: "harness".into() }, Options::default())
+    let password = std::env::var("LC_PASSWORD").unwrap_or_else(|_| "harness".into());
+    (Credentials { username: name, password }, Options::default())
 }
 
 fn main() -> ExitCode {

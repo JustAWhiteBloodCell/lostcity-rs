@@ -1,0 +1,44 @@
+# lostcity-rs
+
+The [LostCity](https://github.com/LostCityRS) client (revision 289) in Rust. One process runs as many
+sessions as you like, and drawing them is optional.
+
+    harness/setup.sh                        # the original client and engine, to compare with
+    harness/world.sh start                  # a private world on 127.0.0.1
+    cargo run --release -- play me my_alt   # a window; F1 to F12 choose which session to play
+
+`play` keeps every session in the game and draws the one you look at. For another world, use `--host`,
+`--web` and `--game`, and give the password in `LC_PASSWORD`. Without a display,
+`cargo build --release --no-default-features` leaves the window out.
+
+| Crate | What it is |
+| --- | --- |
+| `lc-io` | Buffers, ciphers, archives |
+| `lc-cache` | Game files. One copy serves every session |
+| `lc-client` | A session: bytes and time go in, bytes and events come out. No sockets, threads or drawing |
+| `lc-net` | One thread that connects many sessions, and downloads |
+| `lc-render` | Software renderer for models and landscape |
+| `lc-view` | The original screen, mouse and keyboard, for any session |
+| `lc-cli` | The `lc` command: `play`, `check`, `swarm`, `shot` |
+
+## Checking it
+
+    cargo test --workspace                  # includes thousands of results recorded from the original
+    lc check                                # plays: talks, trades items, walks, reconnects
+    harness/scenes.sh DIR                   # plays the same scenes with both clients, compares pictures
+    lc swarm 1500                           # what many sessions cost
+
+`harness/scenes.sh` reports differing pixels for each part of the screen. Everything but the scene, the
+map and turning figures should report 0; those have creatures and water that move on their own. The
+pictures it leaves behind show where they differ.
+
+1,500 wandering sessions took 183 KiB each and 14% of one core. A window showing one of three sessions
+took about 55 MB and 18% of one core.
+
+## Not ported
+
+- Sound and music, the title screen, and the filter for bad language.
+- What the original reports or does against bots: mouse, camera and focus tracking, and its random
+  drifting of the camera, the map and the map's symbols.
+- The debug commands of the client itself, such as `::fps`.
+- The server.

@@ -141,6 +141,14 @@ impl Driver {
         SessionId(id)
     }
 
+    /// Starts or stops animating a session, which drawing it needs.
+    pub fn animate(&mut self, id: SessionId, on: bool) {
+        if let Some(Some(c)) = self.connections.get_mut(id.0) {
+            c.session.set_animated(on);
+        }
+        self.animated = self.connections.iter().flatten().any(|c| c.session.is_animated());
+    }
+
     /// Drops a session and its connection, without logging out.
     pub fn remove(&mut self, id: SessionId) -> Option<Session> {
         let connection = self.connections.get_mut(id.0)?.take()?;
@@ -229,6 +237,9 @@ impl Driver {
         }
         for id in 0..self.connections.len() {
             let Some(c) = &mut self.connections[id] else { continue };
+            if !full && !c.session.is_animated() {
+                continue;
+            }
             if c.socket.is_some() {
                 c.session.tick(now);
                 if now.saturating_sub(c.last_heard) > self.policy.timeout.as_millis() as u64 {

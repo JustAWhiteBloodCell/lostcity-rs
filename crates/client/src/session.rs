@@ -226,6 +226,18 @@ impl Session {
         }
     }
 
+    pub fn is_animated(&self) -> bool {
+        self.options.animate
+    }
+
+    /// Starts or stops keeping up what only a renderer needs, at any time.
+    pub fn set_animated(&mut self, animate: bool) {
+        if animate && !self.options.animate {
+            self.game.settle(self.now);
+        }
+        self.options.animate = animate;
+    }
+
     fn set_time(&mut self, now_ms: u64) {
         let now = (now_ms / crate::CYCLE_MS) as i64;
         if now <= self.now {
@@ -429,6 +441,20 @@ mod tests {
             assert_eq!((session.game.run_energy, session.game.messages[0].text.as_str(), session.game.varps[5]), (42, "Hello", 65536));
             assert_eq!((session.traffic.packets_in, session.traffic.leftovers, session.input.len()), (3, 0, 0));
         }
+    }
+
+    #[test]
+    fn animates_from_where_everyone_is() {
+        let Some(assets) = assets() else { return };
+        let mut session = in_game(&assets, false);
+        let me = &mut session.game.me.entity;
+        me.teleport(true, (3200, 3200), &assets.config);
+        for _ in 0..3 {
+            me.step(false, 4, &assets.config);
+        }
+        session.set_animated(true);
+        let me = &session.game.me.entity;
+        assert_eq!((me.tile(), me.fine, me.route_len), ((3203, 3200), (3203 * 128 + 64, 3200 * 128 + 64), 0));
     }
 
     #[test]

@@ -399,6 +399,14 @@ impl Game {
         self.loc_motions.retain(|m| m.start + 100 >= now);
     }
 
+    /// Puts everyone where they are going, after time in which nobody animated them.
+    pub(crate) fn settle(&mut self, now: i64) {
+        let others = self.players.iter_mut().map(|p| &mut p.entity).chain(self.npcs.iter_mut().map(|n| &mut n.entity));
+        for entity in others.chain([&mut self.me.entity]) {
+            entity.settle(now);
+        }
+    }
+
     /// Switches to a loaded scene. Permanent changes carry over, timed ones are dropped.
     pub(crate) fn enter_scene(&mut self, scene: Arc<Scene>, config: &Configs) {
         self.collision = scene.collision.clone();

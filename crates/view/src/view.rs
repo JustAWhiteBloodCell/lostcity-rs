@@ -260,6 +260,18 @@ impl View {
         &self.screen
     }
 
+    /// Writes a message over the scene, for when there is no session to draw.
+    pub fn notice(&mut self, lines: &[&str]) -> &[u32] {
+        let canvas = &mut self.panes.game;
+        canvas.reset_clip();
+        for (y, line) in (143..).step_by(15).zip(lines) {
+            self.art.fonts[1].draw_centred(canvas, line, 257, y + 1, 0);
+            self.art.fonts[1].draw_centred(canvas, line, 256, y, 0xffffff);
+        }
+        copy(&mut self.screen, canvas, GAME);
+        &self.screen
+    }
+
     /// Lets time pass for what only this view knows about.
     fn pass(&mut self, session: &Session, elapsed: i32) {
         let local = &mut self.local;
