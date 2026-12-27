@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+lc-io = { path = "crates/io" }
+lc-cache = { path = "crates/cache" }
+lc-client = { path = "crates/client" }
+lc-net = { path = "crates/net" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"
+
+# The harness runs many sessions in tests; unoptimised dependencies would dominate the timing.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"

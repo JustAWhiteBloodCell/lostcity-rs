@@ -1,0 +1,11 @@
+[package]
+name = "lc-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+num-bigint = "0.4"

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Runs the private world: harness/world.sh start | stop | status | log
+set -euo pipefail
+cd "$(dirname "$0")/../.harness"
+export PATH="$PWD/node/bin:$PATH"
+PID=$PWD/world.pid LOG=$PWD/world.log
+WEB=${WEB_PORT:-18888} GAME=${GAME_PORT:-43694} MGMT=${MGMT_PORT:-18898}
+
+alive() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
+
+case "${1:-status}" in
+start)
+    alive && { echo "already running"; exit 0; }
+    mkdir -p engine/data/config
+    # Loopback only in spirit: private ports, no login server, no rate limits, no file watchers.
+    cat > engine/data/config/world.json <<J
+{"web":{"port":$WEB,"managementPort":$MGMT},
+ "node":{"port":$GAME,"debug":true,"production":false,"maxConnected":2000,"rateLimitAddressLogin":0,"rateLimitDeviceLogin":0},
+ "build":{"liveReload":false,"verify":false,"verifyFolder":false,"verifyPack":false,"srcDir":"../content"}}
+J
+    cd engine
+    NODE_OPTIONS=--max-old-space-size=1800 setsid nohup node --import tsx src/app.ts > "$LOG" 2>&1 < /dev/null &
+    echo $! > "$PID"
+    for _ in $(seq "${WAIT:-100}"); do
+        grep -q 'World ready' "$LOG" && { echo "world ready: web $WEB, game $GAME"; exit 0; }
+        alive || { tail -20 "$LOG"; exit 1; }
+        sleep 1
+    done
+    echo "still starting, see $LOG"; exit 2 ;;
+stop) alive && kill "$(cat "$PID")"; rm -f "$PID" ;;
+status) alive && echo up || { echo down; exit 1; } ;;
+log) tail -n "${2:-40}" "$LOG" ;;
+esac

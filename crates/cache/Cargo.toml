@@ -1,0 +1,11 @@
+[package]
+name = "lc-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lc-io.workspace = true
