@@ -73,6 +73,11 @@ impl Steps {
         self.open[dir & 7][x] >> z & 1 != 0
     }
 
+    /// One column of a direction.
+    pub fn column(&self, dir: usize, x: usize) -> u128 {
+        self.open[dir & 7][x]
+    }
+
     /// Every tile that can be walked to from one, by column.
     pub fn flood(&self, x: usize, z: usize) -> [u128; SIZE] {
         let mut seen = [0u128; SIZE];

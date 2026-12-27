@@ -64,6 +64,8 @@ type MapFile = (u16, Option<Vec<u8>>);
 /// Runs sessions against one world. Call [`Driver::turn`] in a loop, and act on the sessions it returns.
 pub struct Driver {
     world: SocketAddr,
+    /// Where files come from.
+    source: (World, Files),
     assets: Arc<Assets>,
     policy: Policy,
     poll: Poll,
@@ -91,11 +93,13 @@ impl Driver {
         let address = (world.host.as_str(), world.game_port).to_socket_addrs()?.next().ok_or(ErrorKind::AddrNotAvailable)?;
         let (wanted, requests) = channel();
         let (done, loaded) = channel();
-        let (index, service) = (assets.clone(), OnDemand::new(world.clone(), files));
+        let (index, service) = (assets.clone(), OnDemand::new(world.clone(), files.clone()));
+        let source = (world.clone(), files);
         // Ends when the driver, and with it the sender of requests, is dropped.
         thread::Builder::new().name("map loader".into()).spawn(move || load_maps(&index, service, requests, done, waker))?;
         Ok(Driver {
             world: address,
+            source,
             assets,
             policy,
             poll,
@@ -249,6 +253,13 @@ impl Driver {
         }
         if full {
             self.last_sweep = now;
+            if self.assets.takes_world() {
+                let (assets, (world, files)) = (self.assets.clone(), self.source.clone());
+                let started = thread::Builder::new().name("world map".into()).spawn(move || load_world(&assets, OnDemand::new(world, files)));
+                if started.is_err() {
+                    self.assets.build_world(None);
+                }
+            }
         }
         for id in 0..self.connections.len() {
             let Some(c) = &mut self.connections[id] else { continue };
@@ -401,6 +412,20 @@ impl Driver {
             }
         }
     }
+}
+
+/// Gets every map file and makes the map of the world.
+fn load_world(assets: &Assets, mut service: OnDemand) {
+    let files = assets.index.map_squares().iter().flat_map(|(_, f)| [f.land, f.locs]).filter(|&f| assets.index.exists(Archive::Map, f));
+    let (list, mut stored) = (files.map(|f| (Archive::Map, f)).collect::<Vec<_>>(), Vec::new());
+    for _ in 0..5 {
+        stored.clear();
+        if service.fetch(&assets.index, &list, |_, file, data| stored.extend(data.map(|d| (file, d)))).is_ok() {
+            return assets.build_world(Some(stored));
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+    assets.build_world(None);
 }
 
 fn load_maps(assets: &Assets, mut service: OnDemand, requests: Receiver<u16>, done: Sender<MapFile>, waker: Waker) {

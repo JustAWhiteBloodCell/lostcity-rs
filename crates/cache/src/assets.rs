@@ -1,9 +1,12 @@
-use crate::{Archive, CacheError, FileIndex, MapSource, Scene, config::Configs, interface::Interfaces, unpack_file};
+use crate::{Archive, CacheError, FileIndex, MapSource, Scene, WorldMap, config::Configs, interface::Interfaces, unpack_file};
 use lc_io::JagFile;
 use std::{
     any::Any,
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// The archives a session needs, plus the checksums it must present at login.
@@ -34,6 +37,9 @@ pub struct Assets {
     scenes: Mutex<HashMap<(i32, i32), Weak<Scene>>>,
     /// Anything else that sessions got from the server and can share, by its bytes.
     things: Mutex<Things>,
+    world: OnceLock<WorldMap>,
+    world_wanted: AtomicBool,
+    world_taken: AtomicBool,
 }
 
 /// Both caches stay consistent between statements, so a panic elsewhere does not spoil them.
@@ -51,23 +57,45 @@ impl Assets {
             maps: Mutex::default(),
             scenes: Mutex::default(),
             things: Mutex::default(),
+            world: OnceLock::new(),
+            world_wanted: AtomicBool::new(false),
+            world_taken: AtomicBool::new(false),
         })
     }
 
     /// Adds a map file as stored by the server, or records that there is none.
     pub fn add_map(&self, file: u16, stored: Option<&[u8]>) -> Result<(), CacheError> {
-        let data = match stored {
-            Some(s) => {
-                let bad = CacheError::BadFile { archive: Archive::Map, file };
-                if !self.index.verify(Archive::Map, file, s) {
-                    return Err(bad);
-                }
-                Some(unpack_file(s).ok_or(bad)?.into())
-            }
-            None => None,
-        };
+        let data = stored.map(|s| self.unpack_map(file, s)).transpose()?;
         lock(&self.maps).insert(file, data);
         Ok(())
+    }
+
+    fn unpack_map(&self, file: u16, stored: &[u8]) -> Result<Arc<[u8]>, CacheError> {
+        let good = Some(stored).filter(|s| self.index.verify(Archive::Map, file, s));
+        good.and_then(unpack_file).map(Arc::from).ok_or(CacheError::BadFile { archive: Archive::Map, file })
+    }
+
+    /// The map of the whole world, once it is there. Asking for it starts getting it.
+    pub fn world(&self) -> Option<&WorldMap> {
+        self.world_wanted.store(true, Ordering::Relaxed);
+        self.world.get()
+    }
+
+    /// Whether someone needs the map of the world, and nobody was told so yet.
+    pub fn takes_world(&self) -> bool {
+        self.world_wanted.load(Ordering::Relaxed) && !self.world_taken.swap(true, Ordering::Relaxed)
+    }
+
+    /// Makes the map of the world from every map file, as stored by the server. This takes a while. The
+    /// files are not kept, as they take more than what is made of them. `None` tries again later.
+    pub fn build_world(&self, stored: Option<Vec<(u16, Vec<u8>)>>) {
+        match stored {
+            Some(stored) => {
+                let files = stored.iter().filter_map(|(file, s)| Some((*file, self.unpack_map(*file, s).ok()?))).collect();
+                let _ = self.world.set(WorldMap::build(&self.index, &files, &self.config.locs));
+            }
+            None => self.world_taken.store(false, Ordering::Relaxed),
+        }
     }
 
     /// Decodes something, unless some session still has the same.

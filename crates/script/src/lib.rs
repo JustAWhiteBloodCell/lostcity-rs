@@ -5,6 +5,7 @@
 
 mod bus;
 mod index;
+mod journey;
 mod native;
 
 pub use bus::Data;

@@ -281,6 +281,21 @@ function sdk.sendWalk(x, z, running)
     local ok, near = native.walk(x, z, 0, running ~= false)
     return sent(ok, ("Walk to (%d, %d)"):format(x, z), near and "cant_reach" or "too_far")
 end
+-- The corners of the way to a tile on the same level, doors included. Without `reachedDestination` it
+-- ends at the nearest tile there is a way to.
+function sdk.findPath(x, z, most)
+    local numbers, why = native.path(x, z, 100, tick)
+    while why == "loading" and coroutine.isyieldable() do
+        coroutine.yield(0)
+        numbers, why = native.path(x, z, 100, tick)
+    end
+    local list = {}
+    if not numbers then return { success = false, waypoints = list, error = why == "loading" and "The map of the world is still loading" or "No way there" } end
+    local level = me().level
+    for i = 1, math.min(#numbers, 2 * (most or 500)), 2 do list[#list + 1] = { x = numbers[i], z = numbers[i + 1], level = level } end
+    return { success = true, waypoints = list, reachedDestination = numbers[#numbers - 1] == x and numbers[#numbers] == z }
+end
+sdk.sendFindPath = sdk.findPath
 function sdk.sendInteractNpc(index, option) return answer(native.useNpc(index, { "op", option or 1 }), "use option of NPC " .. index) end
 function sdk.sendTalkToNpc(index) return sdk.sendInteractNpc(index, 1) end
 function sdk.sendInteractPlayer(index, option) return answer(native.usePlayer(index, { "op", option or 2 }), "use option of player " .. index) end

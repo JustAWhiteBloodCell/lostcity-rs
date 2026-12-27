@@ -4,6 +4,7 @@ use crate::{
     Data, Kind, Pattern, SESSION, Shared,
     bus::Inbox,
     index::{Choice, Query, is_shown},
+    journey,
 };
 use lc_cache::{CollisionMap, config::ObjType};
 use lc_client::{Entity, Game, Goal, Item, Reach, Session, Verb};
@@ -99,7 +100,7 @@ fn options(lua: &Lua, ops: &[Option<Box<str>>]) -> Result<Table> {
 }
 
 /// Tells how far things are and whether there is a way to them.
-struct Surveyor {
+pub(crate) struct Surveyor {
     base: (i32, i32),
     level: u8,
     me: (i32, i32),
@@ -113,7 +114,7 @@ struct Survey(RefCell<Option<Rc<Surveyor>>>);
 
 impl Surveyor {
     /// One that was made earlier will do as long as the player and the map stay as they are.
-    fn of(lua: &Lua, game: &Game) -> Rc<Self> {
+    pub(crate) fn of(lua: &Lua, game: &Game) -> Rc<Self> {
         let (me, map) = (game.me.entity.tile(), &game.collision[game.level as usize & 3]);
         if lua.app_data_ref::<Survey>().is_none() {
             lua.set_app_data(Survey(RefCell::default()));
@@ -131,7 +132,7 @@ impl Surveyor {
         (x - self.me.0).abs().max((z - self.me.1).abs())
     }
 
-    fn reaches(&self, (x, z): (i32, i32), goal: Goal) -> bool {
+    pub(crate) fn reaches(&self, (x, z): (i32, i32), goal: Goal) -> bool {
         let reach = self.reach.get_or_init(|| Reach::new(&self.map, (self.me.0 - self.base.0, self.me.1 - self.base.1)));
         reach.reaches(&self.map, (x - self.base.0, z - self.base.1), goal)
     }
@@ -422,6 +423,11 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
     add(lua, t, "dialog", dialog)?;
     add(lua, t, "isTalking", |_, s, (): ()| Ok(s.game().ui.chat.is_some()))?;
     add(lua, t, "walk", walk)?;
+    add(lua, t, "depart", journey::depart)?;
+    add(lua, t, "follow", journey::follow)?;
+    add(lua, t, "path", journey::path)?;
+    add(lua, t, "avoid", journey::avoid)?;
+    add(lua, t, "hasLoc", |_, s, (x, z, id): (i32, i32, u16)| Ok(s.game().find_loc(x, z, id).is_some()))?;
     add(lua, t, "useNpc", |_, s, (index, doing): (u16, Doing)| Ok(verb(s, doing).is_some_and(|v| s.game().npc(index).is_some() && { s.use_npc(index, v); true })))?;
     add(lua, t, "usePlayer", |_, s, (index, doing): (u16, Doing)| {
         Ok(verb(s, doing).is_some_and(|v| s.game().players.iter().any(|p| p.index == index) && { s.use_player(index, v); true }))

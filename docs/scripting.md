@@ -78,7 +78,8 @@ Chat types: 0 game, 1 staff, 2 public, 3 private, 4 trade request, 5 friends, 6 
 ## Doing whole jobs
 
     bot.skipTutorial()                          -- new characters can do little before this
-    bot.walkTo(x, z, tolerance, { timeout })    -- within the surroundings of about 50 tiles for now
+    bot.walkTo(x, z, tolerance, { timeout })    -- any distance on the same level, through doors and gates
+    bot.openDoor(door)                          -- the nearest one without a door given
     bot.talkTo(npc)                             -- result.dialog
     bot.interactNpc(npc, option)                -- option by number, or pattern such as "attack"
     bot.interactLoc(loc, option)
@@ -89,6 +90,17 @@ Chat types: 0 game, 1 staff, 2 public, 3 private, 4 trade request, 5 friends, 6 
     bot.waitForInventoryItem(pattern, timeout)
 
 Targets are patterns, or what a search returned.
+
+`walkTo` arrives within `tolerance` tiles (3 if not given). It leaves doors that do not open alone for a
+while and looks for another way. Its `reason`, if it fails, is `cant_reach` (no way, or it only gets
+near), `stuck`, `timeout`, `died` or `too_far`. Without a `timeout` it has as long as the way takes.
+
+    sdk.findPath(x, z, most)    -- { success, waypoints, reachedDestination }, without walking
+
+The way is looked up in a map of the whole world, which all bots of a process share and which loads in
+about a second when first asked for. It knows the world as it is at the start: what players or quests
+change on the way is found out by walking there. Stairs and ladders are for the script to use, with
+`interactLoc`.
 
 ## Single requests
 
@@ -137,5 +149,4 @@ loop and watch it with `read_log` and `screenshot`.
 
 ## Not here yet
 
-From rs-sdk: walking across the world and through doors (`findPath`, `openDoor`), banking, shops,
-trading, combat, prayer, and the crafting jobs. Its Grand Exchange does not exist in this game.
+From rs-sdk: banking, shops, trading, combat, prayer, and the crafting jobs. Its Grand Exchange does not exist in this game.

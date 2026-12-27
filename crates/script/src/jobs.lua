@@ -8,27 +8,6 @@ local function fail(result, reason, message) result.success, result.reason, resu
 function bot.waitForIdle(timeout)
     til(timeout or 10000, function() return not native.moving() end)
 end
-function bot.walkTo(x, z, tolerance, options)
-    tolerance = tolerance or 3
-    local last = sdk.getTick() + math.ceil((options and options.timeout or 120000) / TICK)
-    local still, px, pz = 0, nil, nil
-    while sdk.getTick() < last do
-        local me = sdk.getPlayer()
-        if math.max(math.abs(me.x - x), math.abs(me.z - z)) <= tolerance then return sent(true, "Arrived") end
-        if me.isDead then return sent(false, "Died on the way", "died") end
-        still = (me.x == px and me.z == pz) and still + 1 or 0
-        px, pz = me.x, me.z
-        if not me.moving or still >= 3 then
-            local ok, near = native.walk(x, z, tolerance, true)
-            if not near then return sent(false, "Too far to see from here", "too_far") end
-            if not ok then return sent(false, ("No way to (%d, %d)"):format(x, z), "cant_reach") end
-            if still >= 8 then return sent(false, "Something is in the way", "stuck") end
-        end
-        wait()
-    end
-    return sent(false, "Walked for too long", "timeout")
-end
-
 local function target(it, find, options)
     if type(it) == "table" and getmetatable(it) ~= Regex then return it end
     return find(it, options)
@@ -41,11 +20,116 @@ local function refused(since)
     end
 end
 
+-- Something is over: the server said no, or a dialogue wants to know more.
+local function open(x, z, id, op, steps)
+    local since = sdk.getTick()
+    if not native.useLoc(x, z, id, { "op", op }) then return "gone" end
+    return til((steps + 6) * TICK, function()
+        if not native.hasLoc(x, z, id) then return "open" end
+        return refused(since) or native.isTalking() and "asks" or nil
+    end) or "stuck"
+end
+
+local function distance(ax, az, bx, bz) return math.max(math.abs(ax - bx), math.abs(az - bz)) end
+
+-- Any distance on one level, opening doors on the way. Doors that do not open are left alone for half a
+-- minute, in favour of another way.
+function bot.walkTo(x, z, tolerance, options)
+    if math.type(x) ~= "integer" or math.type(z) ~= "integer" then error("walkTo needs the numbers of a tile", 2) end
+    tolerance = tolerance or 3
+    local limit = options and options.timeout
+    local last = sdk.getTick() + math.ceil((limit or 120000) / TICK)
+    local best, worse, stuck, px, pz = math.huge, 0, 0, nil, nil
+    local planned = false
+    while sdk.getTick() < last do
+        local me = sdk.getPlayer()
+        if distance(me.x, me.z, x, z) <= tolerance then return sent(true, "Arrived") end
+        if me.isDead then return sent(false, "Died on the way", "died") end
+        if not planned then
+            local how, steps, ex, ez = native.depart(x, z, math.max(tolerance, 10), sdk.getTick())
+            if how == "ok" then
+                if steps == 0 or distance(ex, ez, x, z) > tolerance and distance(me.x, me.z, ex, ez) == 0 then
+                    return sent(false, ("No way to (%d, %d) from here"):format(x, z), "cant_reach")
+                end
+                -- Without a limit of the caller's there is time for the way at half of walking pace.
+                if not limit and best == math.huge then last = math.max(last, sdk.getTick() + 2 * steps) end
+                -- Plans that do not get any shorter lead nowhere.
+                worse = steps < best and 0 or worse + 1
+                best = math.min(best, steps)
+                if worse > 8 then return sent(false, "Something is in the way", "stuck") end
+                planned = true
+            elseif how ~= "loading" then
+                -- The map does not know everything, such as what is made for one player.
+                local ok, near = native.walk(x, z, tolerance, true)
+                if not ok then return sent(false, ("No way to (%d, %d)"):format(x, z), near and "cant_reach" or "too_far") end
+                bot.waitForIdle()
+                me = sdk.getPlayer()
+                local there = distance(me.x, me.z, x, z) <= tolerance
+                return sent(there, there and "Arrived" or "Something is in the way", "stuck")
+            end
+        end
+        local wake
+        if planned then
+            local what, a, b, c, d = native.follow(true)
+            if what == "there" then
+                return sent(false, ("No way to (%d, %d), only near it"):format(x, z), "cant_reach")
+            elseif what == "lost" then
+                planned = false
+            elseif what == "door" then
+                local how = open(a, b, c, d, distance(me.x, me.z, a, b))
+                if how ~= "open" and how ~= "gone" then
+                    if how == "asks" then native.close() end
+                    native.avoid(a, b, sdk.getTick() + 50)
+                    planned = false
+                end
+            elseif what == "walk" then
+                -- Look again shortly before it gets there, so that it never stands still.
+                stuck = (me.x == px and me.z == pz) and stuck + 1 or 0
+                px, pz = me.x, me.z
+                if stuck >= 4 then planned, stuck = false, 0 end
+                local left = distance(me.x, me.z, x, z) - tolerance
+                wake = sdk.getTick() + math.max(1, math.min(a - 4, left) // (me.runEnergy > 0 and 2 or 1))
+            end
+        end
+        wait(wake)
+    end
+    return sent(false, "Walked for too long", "timeout")
+end
+
+-- What is out of reach is behind something, so this gets near first. Whether that is enough is up to the
+-- server: some let themselves be talked to across a counter.
+local function approach(it)
+    if it.reachable == false and it.distance > 3 then bot.walkTo(it.x, it.z, 2) end
+end
+
+-- A door by name or as found, or the nearest.
+function bot.openDoor(it)
+    local door = target(it or "door|gate", sdk.findNearbyLoc)
+    if not it then door = sdk.findNearbyLoc("door|gate", { withOption = "^open$" }) or door end
+    if not door then return sent(false, "No door found nearby", "door_not_found") end
+    local op = optionOf(door, "^open$")
+    local result = sent(false, door.name .. " has no such option", "no_open_option")
+    result.door = door
+    if not op then
+        if optionOf(door, "^close$") then result.success, result.message, result.reason = true, "It is open already", "already_open" end
+        return result
+    end
+    if door.distance > 15 then
+        local walk = bot.walkTo(door.x, door.z, 2)
+        if not walk.success then return fail(result, "walk_failed", walk.message) end
+    end
+    local how = open(door.x, door.z, door.id, op, door.distance)
+    if how ~= "open" and how ~= "gone" then return fail(result, how == "stuck" and "timeout" or "open_failed", "It did not open") end
+    result.success, result.message, result.reason = true, "Opened", nil
+    return result
+end
+
 function bot.interactNpc(it, option)
     local npc = target(it, sdk.findNearbyNpc, { withOption = option })
     if not npc then return sent(false, "No such NPC", "no_match") end
     local op = optionOf(npc, option or 1)
     if not op then return sent(false, npc.name .. " has no such option", "no_option") end
+    approach(npc)
     local result = sdk.sendInteractNpc(npc.index, op)
     result.npc = npc
     return result
@@ -55,6 +139,7 @@ function bot.interactLoc(it, option)
     if not loc then return sent(false, "No such loc", "no_match") end
     local op = optionOf(loc, option or 1)
     if not op then return sent(false, loc.name .. " has no such option", "no_option") end
+    approach(loc)
     local result = sdk.sendInteractLoc(loc.x, loc.z, loc.id, op)
     result.loc = loc
     return result
@@ -71,6 +156,7 @@ end
 function bot.pickupItem(it)
     local item = target(it, sdk.findGroundItem)
     if not item then return sent(false, "No such item", "no_match") end
+    approach(item)
     local had, since = sdk.countInventoryItems(function(n) return n == item.name end), sdk.getTick()
     local result = sdk.sendPickup(item.x, item.z, item.id)
     if not result.success then return result end
