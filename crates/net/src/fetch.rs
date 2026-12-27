@@ -111,8 +111,8 @@ impl Files {
 /// Names of the archives in checksum order; the first slot is not used.
 const ARCHIVES: [&str; 9] = ["", "title", "config", "interface", "media", "versionlist", "textures", "wordenc", "sounds"];
 
-/// Downloads what a session needs, or takes it from disk if the server still has the same.
-pub fn load_assets(world: &World, files: &Files) -> Result<Assets, FetchError> {
+/// The checksums of the archives that the server has now.
+pub fn load_checksums(world: &World) -> Result<[i32; 9], FetchError> {
     let crc = http_get(world, "/crc")?;
     let words: Vec<i32> = crc.as_chunks::<4>().0.iter().map(|c| i32::from_be_bytes([c[0], c[1], c[2], c[3]])).collect();
     let bad = || FetchError::Bad("checksums".into());
@@ -120,14 +120,19 @@ pub fn load_assets(world: &World, files: &Files) -> Result<Assets, FetchError> {
     if checksums.iter().fold(1234i32, |sum, c| (sum << 1).wrapping_add(*c)) != expected {
         return Err(bad());
     }
+    Ok(checksums)
+}
+
+/// Downloads what a session needs, or takes it from disk if the server still has the same.
+pub fn load_assets(world: &World, files: &Files, checksums: [i32; 9]) -> Result<Assets, FetchError> {
     let get = |i: usize| files.archive(world, ARCHIVES[i], checksums[i]);
     Ok(Assets::new(Archives { checksums, config: get(2)?, interface: get(3)?, versionlist: get(5)? })?)
 }
 
 /// Any other archive (`title`, `media`, `textures`, `sounds`), for a frontend.
-pub fn load_archive(world: &World, files: &Files, assets: &Assets, name: &str) -> Result<Vec<u8>, FetchError> {
+pub fn load_archive(world: &World, files: &Files, checksums: &[i32; 9], name: &str) -> Result<Vec<u8>, FetchError> {
     let i = ARCHIVES.iter().position(|&n| n == name && !n.is_empty()).ok_or_else(|| FetchError::Bad(name.into()))?;
-    files.archive(world, name, assets.checksums[i])
+    files.archive(world, name, checksums[i])
 }
 
 /// A blocking connection to the on-demand service.

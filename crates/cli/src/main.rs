@@ -18,15 +18,17 @@ pub type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DIR] COMMAND
   check             play through a series of checks (the world must allow debug commands)
   swarm N [SECS]    run N sessions that wander about, and report what they cost
-  play NAME...      open a window on some characters, all in the game at once; F1 to F12 choose
-                    which one to see and play. LC_PASSWORD is their password
+  play [NAME...]    open a window to play in. Characters that are named log in by themselves, with
+                    LC_PASSWORD as their password. F1 to F12 choose which one to see and play,
+                    and the first key that is free gives another title screen to log in with
   run SCRIPT NAME...
                     play characters by a Lua script, without drawing anything
   mcp               let an agent start bots, run Lua in them and look at the game, by the Model
                     Context Protocol on standard input and output
   shot NAME STEP... log in as NAME and follow steps such as 'tab 3', 'say hi', 'do CHEAT',
                     'close', 'wait TICKS', 'move X Y', 'click X Y', 'menu X Y' (right button),
-                    'drag X Y TO_X TO_Y', 'type TEXT' and 'shot FILE.png'";
+                    'drag X Y TO_X TO_Y', 'type TEXT' and 'shot FILE.png'; the name '-'
+                    stays on the title screen";
 
 fn run() -> Result {
     let mut world = World { host: "127.0.0.1".into(), web_port: 18888, game_port: 43694 };
@@ -47,7 +49,7 @@ fn run() -> Result {
     let assets = OnceLock::new();
     let connect = || -> Result<Driver> {
         // One copy of the game files serves every driver in the process.
-        let assets = assets.get_or_init(|| lc_net::load_assets(&world, &files).map(Arc::new).map_err(|e| e.to_string())).clone()?;
+        let assets = assets.get_or_init(|| lc_net::load_checksums(&world).and_then(|sums| lc_net::load_assets(&world, &files, sums)).map(Arc::new).map_err(|e| e.to_string())).clone()?;
         Ok(Driver::new(&world, assets, files.clone(), Policy::default())?)
     };
     match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -55,10 +57,10 @@ fn run() -> Result {
         ["swarm", n] => swarm::run(connect, n.parse()?, 60),
         ["swarm", n, secs] => swarm::run(connect, n.parse()?, secs.parse()?),
         #[cfg(feature = "window")]
-        ["play", ref names @ ..] if !names.is_empty() => play::run(&world, &files, connect()?, names),
+        ["play", ref names @ ..] => play::run(&world, &files, names),
         ["run", script, ref names @ ..] if !names.is_empty() => fleet::run(&world, &files, connect()?, script, names),
         ["mcp"] => mcp::run(&world, &files, connect()?),
-        ["shot", name, ref steps @ ..] => shot::run(&world, &files, connect()?, name, steps),
+        ["shot", name, ref steps @ ..] => shot::run(&world, &files, connect, name, steps),
         _ => Err(USAGE.into()),
     }
 }

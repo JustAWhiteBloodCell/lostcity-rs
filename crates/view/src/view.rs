@@ -100,7 +100,7 @@ fn places(game: &Game) -> u64 {
 }
 
 /// Returns whether that changed anything.
-fn copy(screen: &mut [u32], from: &Canvas, (x, y): (i32, i32)) -> bool {
+pub(crate) fn copy(screen: &mut [u32], from: &Canvas, (x, y): (i32, i32)) -> bool {
     let mut changed = false;
     let (x, w) = (x as usize, (from.width() as usize).min(WIDTH - x as usize));
     let rows = screen.as_chunks_mut::<WIDTH>().0.iter_mut().skip(y as usize);
@@ -114,8 +114,8 @@ fn copy(screen: &mut [u32], from: &Canvas, (x, y): (i32, i32)) -> bool {
     changed
 }
 
-/// Good enough to look random.
-fn noise() -> impl FnMut() -> f64 {
+/// Numbers from 0 up to 1, good enough to look random.
+pub fn noise() -> impl FnMut() -> f64 + Send + 'static {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     move || {
         state ^= state << 13;

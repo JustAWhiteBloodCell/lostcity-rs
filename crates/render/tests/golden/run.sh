@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 H=$(cd ../../../../.harness && pwd)
-[ $# -gt 0 ] || set -- flat models figures world
+[ $# -gt 0 ] || set -- flat title models figures world
 for part in "$@"; do
     "$H/node/bin/node" --max-old-space-size=900 --import "file://$H/engine/node_modules/tsx/dist/loader.mjs" "$part.mts"
 done

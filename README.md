@@ -5,9 +5,11 @@ sessions as you like, and drawing them is optional.
 
     harness/setup.sh                        # the original client and engine, to compare with
     harness/world.sh start                  # a private world on 127.0.0.1
-    cargo run --release -- play me my_alt   # a window; F1 to F12 choose which session to play
+    cargo run --release -- play             # a window with the title screen to log in on
+    cargo run --release -- play me my_alt   # the same, with these logged in; F1 to F12 choose which to play
 
-`play` keeps every session in the game and draws the one you look at. For another world, use `--host`,
+`play` keeps every session in the game and draws the one you look at. The first F key that is not taken yet
+opens another title screen. For another world, use `--host`,
 `--web` and `--game`, and give the password in `LC_PASSWORD`. Without a display,
 `cargo build --release --no-default-features` leaves the window out.
 
@@ -47,7 +49,7 @@ camera.
 
 ## Not ported
 
-- Sound and music, the title screen, and the filter for bad language.
+- Sound and music, and the filter for bad language.
 - What the original reports or does against bots: mouse, camera and focus tracking, and its random
   drifting of the camera, the map and the map's symbols.
 - The debug commands of the client itself, such as `::fps`.

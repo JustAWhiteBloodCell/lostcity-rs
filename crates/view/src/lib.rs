@@ -11,9 +11,11 @@ mod overlays;
 mod panels;
 mod special;
 mod stage;
+mod title;
 mod view;
 
 pub use art::{Art, Missing};
 pub use input::{Button, Key};
-pub use view::{HEIGHT, View, WIDTH};
+pub use title::{Form, Title, starting};
+pub use view::{HEIGHT, View, WIDTH, noise};
 pub(crate) use local::Local;

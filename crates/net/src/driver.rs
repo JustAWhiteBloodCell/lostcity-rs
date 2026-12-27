@@ -1,6 +1,6 @@
 use crate::{Files, OnDemand, World};
 use lc_cache::{Archive, Assets};
-use lc_client::{Credentials, Options, Session, Status};
+use lc_client::{Credentials, Failure, LoginError, Options, Session, Status};
 use mio::{Events, Interest, Poll, Token, Waker, net::TcpStream};
 use std::{
     collections::HashSet,
@@ -54,6 +54,8 @@ struct Connection {
     retry_at: u64,
     /// Whether it is already in the list of sessions to look at.
     queued: bool,
+    /// Whether to give up at the first refusal, which ends with the first login.
+    once: bool,
 }
 
 const LOADER: Token = Token(usize::MAX);
@@ -129,6 +131,16 @@ impl Driver {
 
     /// Starts a session. Its login happens in the turns that follow.
     pub fn add(&mut self, credentials: Credentials, options: Options) -> SessionId {
+        self.start(credentials, options, false)
+    }
+
+    /// Like [`Driver::add`], but for someone who waits for the answer: closes as soon as the server
+    /// refuses or cannot be reached. Once in the game, lost connections are mended as usual.
+    pub fn login(&mut self, credentials: Credentials, options: Options) -> SessionId {
+        self.start(credentials, options, true)
+    }
+
+    fn start(&mut self, credentials: Credentials, options: Options, once: bool) -> SessionId {
         self.animated |= options.animate;
         let now = self.now();
         let connection = Connection {
@@ -140,6 +152,7 @@ impl Driver {
             failures: 0,
             retry_at: now,
             queued: false,
+            once,
         };
         let id = self.free.pop().unwrap_or(self.connections.len());
         if id == self.connections.len() {
@@ -346,7 +359,7 @@ impl Driver {
         }
         match c.session.status() {
             Status::LoggingIn => {}
-            Status::InGame => c.failures = 0,
+            Status::InGame => (c.failures, c.once) = (0, false),
             Status::LoggedOut => {
                 c.socket = None;
                 c.link = Link::Closed("logged out".into());
@@ -354,7 +367,7 @@ impl Driver {
             }
             Status::Failed(failure) => {
                 let reason = failure.to_string();
-                let temporary = matches!(failure, lc_client::Failure::Login(e) if e.is_temporary());
+                let temporary = matches!(failure, Failure::Login(e) if e.is_temporary());
                 c.socket = None;
                 if !temporary {
                     c.link = Link::Closed(reason);
@@ -376,7 +389,9 @@ impl Driver {
         let Some(Some(c)) = self.connections.get_mut(id) else { return };
         c.socket = None;
         c.failures += 1;
-        if c.failures > self.policy.retries {
+        // This answer only means to ask again.
+        let asked = matches!(c.session.status(), Status::Failed(Failure::Login(LoginError(1))));
+        if c.failures > if c.once && !asked { 0 } else { self.policy.retries } {
             c.link = Link::Closed(reason.to_owned());
         } else {
             let wait = self.policy.delay * (1 << (c.failures - 1).min(4));

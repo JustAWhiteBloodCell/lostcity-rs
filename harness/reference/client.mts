@@ -70,13 +70,15 @@ g.Worker = class {
     }
 };
 
-// Sound, on-screen keyboards and the title picture play no part here.
+// Sound and on-screen keyboards play no part here, and pictures are decoded without a browser.
 const stubs: [RegExp, string][] = [
     [/3rdparty\/audio/, 'export const playWave = async () => {}, setWaveVolume = () => {};'],
     [/3rdparty\/tinymidipcm/, 'export const stopMidi = () => {}, setMidiVolume = () => {}, playMidi = () => {};'],
     [/^fflate$/, `import zlib from 'node:zlib'; export const gunzipSync = d => new Uint8Array(zlib.gunzipSync(d));`],
     [/client\/MobileKeyboard/, 'export default { show() {}, hide() {}, draw() {}, isWithinCanvasKeyboard: () => false, isDisplayed: () => false };'],
-    [/graphics\/Jpeg/, `export const decodeJpeg = async () => ({ width: 383, height: 503, data: new Uint8ClampedArray(383 * 503 * 4) });`]
+    [/graphics\/Jpeg/, `import module from 'node:module';
+        const jpeg = module.createRequire(${JSON.stringify(path.join(ROOT, '.harness/engine/'))})('jpeg-js');
+        export const decodeJpeg = async d => { const i = jpeg.decode(d); return { width: i.width, height: i.height, data: new Uint8ClampedArray(i.data) }; };`]
 ];
 (module as any).registerHooks({
     resolve(specifier: string, context: any, next: any) {
@@ -113,6 +115,35 @@ client.minimapBuildBuffer = (level: number) => {
 };
 await until('loading', 40, () => client.b12 && client.minimapMaskLineLengths[150] > 0 && client.redstone1 && client.compassMaskLineLengths[16] > 0);
 await sleep(200);
+if (name === '-') {
+    // Nobody logs in: the title screen, with its fires out.
+    client.titleFlames.close();
+    client.titleFlames = null;
+    for (const step of steps) {
+        const [verb, ...words] = step.split(' ');
+        if (verb === 'click') {
+            client.mouseDown(Number(words[0]), Number(words[1]), { button: 0 });
+            await sleep(100);
+            client.mouseUp(Number(words[0]), Number(words[1]), { button: 0 });
+        } else if (verb === 'type') {
+            for (const c of words.join(' ') + '\n') {
+                client.keyQueue[client.keyQueueWritePos] = c.charCodeAt(0);
+                client.keyQueueWritePos = (client.keyQueueWritePos + 1) & 0x7f;
+            }
+        } else if (verb === 'shot') {
+            const [left, right] = [client.areaTitle0, client.areaTitle1];
+            await client.loadTitleBackground();
+            left.draw(0, 0);
+            right.draw(637, 0);
+            client.redrawFrame = true;
+            Client.loopCycle = 0;
+            await client.titleScreenDraw();
+            fs.writeFileSync(words[0], png(WIDTH, HEIGHT, Uint32Array.from(screen, p => ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff))));
+        } else throw new Error(`unknown step ${step}`);
+        await sleep(150);
+    }
+    process.exit(0);
+}
 await client.login(name, 'harness', false);
 await until('login', 15, () => client.ingame && client.sceneState === 2 && client.localPlayer?.name);
 

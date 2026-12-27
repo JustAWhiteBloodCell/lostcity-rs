@@ -3,11 +3,11 @@
 use crate::{Result, art, check::Player};
 use flate2::{Compression, write::ZlibEncoder};
 use lc_cache::{Archive, Assets, unpack_file};
-use lc_client::{CYCLE_MS, Session, Status};
+use lc_client::{CYCLE_MS, LoginError, Session, Status};
 use lc_io::crc32;
-use lc_net::{Driver, Files, OnDemand, SessionId, World};
+use lc_net::{Driver, Files, OnDemand, SessionId, World, load_checksums};
 use lc_render::RenderAssets;
-use lc_view::{Button, HEIGHT, View, WIDTH};
+use lc_view::{Button, Form, HEIGHT, Title, View, WIDTH};
 use std::{
     collections::HashMap,
     fmt::Write as _,
@@ -53,7 +53,7 @@ pub struct Studio {
 impl Studio {
     pub fn new(world: &World, files: &Files, driver: &Driver) -> Result<Self> {
         let service = OnDemand::new(world.clone(), files.clone());
-        let (art, models) = art::load(world, files, driver.assets())?;
+        let (art, models) = art::load(world, files, driver.assets(), |_, _| {})?;
         let mut view = View::new(art, models.clone());
         view.set_random(|| 0.5);
         Ok(Studio { view, models, service })
@@ -102,9 +102,43 @@ fn numbers(text: &str) -> Result<Vec<i32>> {
     Ok(text.split(' ').map(str::parse).collect::<std::result::Result<_, _>>()?)
 }
 
-/// Logs in and takes the given steps. `harness/reference.sh` understands the same ones, except for
+/// Takes steps on the title screen, where the fires are out so that it always looks the same.
+fn title(world: &World, files: &Files, steps: &[&str]) -> Result {
+    let archive = art::archive(world, files, &load_checksums(world)?, "title")?;
+    let (mut title, mut form) = (Title::new(&archive, || 0.5)?, Form::default());
+    for step in steps {
+        let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
+        match verb {
+            "click" => {
+                if let [x, y] = numbers(rest)?[..] {
+                    form.click(x, y);
+                }
+            }
+            // Ends with the enter key.
+            "type" => {
+                for c in rest.chars().chain(['\n']) {
+                    form.type_char(c);
+                }
+            }
+            "refuse" => form.refused(LoginError(rest.parse()?)),
+            "connect" => form.connecting(),
+            "shot" => {
+                title.draw(&form, 0);
+                fs::write(rest, png(WIDTH, HEIGHT, title.screen()))?;
+            }
+            _ => return Err(format!("unknown step {step}").into()),
+        }
+    }
+    Ok(())
+}
+
+/// Logs in and takes the given steps. The name `-` stands for nobody, which leaves the title screen. `harness/reference.sh` understands the same ones, except for
 /// `start`.
-pub fn run(world: &World, files: &Files, driver: Driver, name: &str, script: &[&str]) -> Result {
+pub fn run(world: &World, files: &Files, connect: impl Fn() -> Result<Driver>, name: &str, script: &[&str]) -> Result {
+    if name == "-" {
+        return title(world, files, script);
+    }
+    let driver = connect()?;
     let assets = driver.assets().clone();
     let mut studio = Studio::new(world, files, &driver)?;
     let mut p = Player { driver, messages: HashMap::new() };
