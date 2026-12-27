@@ -30,13 +30,15 @@ pub struct Options {
     /// Longest silence before telling the server that the session is alive. It gives up on a client
     /// after 30 to 60 seconds; the original sends something every second.
     pub keepalive_ms: u64,
+    /// The world is one of rs-sdk: levels take less experience, and chat may be longer.
+    pub rs_sdk: bool,
     /// Chat messages to remember.
     pub history: usize,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { rsa: None, animate: false, keepalive_ms: 5_000, history: 100 }
+        Options { rsa: None, animate: false, keepalive_ms: 5_000, rs_sdk: false, history: 100 }
     }
 }
 

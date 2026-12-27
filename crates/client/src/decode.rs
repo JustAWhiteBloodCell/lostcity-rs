@@ -212,6 +212,14 @@ impl Session {
                     self.message(kind, text::screen_name_of(from), self.assets.words.filter(&text::unpack_chat(body)));
                 }
             }
+            // From anyone in the world who is out of sight. Only worlds of rs-sdk send this.
+            MESSAGE_WORLD => {
+                let from = r.g8();
+                let body = r.gdata(r.remaining());
+                if !g.ignores.contains(&from) {
+                    self.message(MessageKind::Public, text::screen_name_of(from), self.assets.words.filter(&text::unpack_chat(body)));
+                }
+            }
             CHAT_FILTER_SETTINGS => g.chat_modes = [r.g1() as u8, r.g1() as u8, r.g1() as u8],
             FRIENDLIST_LOADED => g.friend_status = r.g1() as u8,
             UPDATE_IGNORELIST => g.ignores = (0..r.len() / 8).map(|_| r.g8()).collect(),
@@ -234,7 +242,7 @@ impl Session {
             UPDATE_STAT => {
                 let (stat, xp, level) = (r.g1() as u8, r.g4(), r.g1() as u8);
                 if let Some(s) = g.stats.get_mut(stat as usize) {
-                    let was = std::mem::replace(s, Stat { xp, level, base: level_for(xp) }).level;
+                    let was = std::mem::replace(s, Stat { xp, level, base: level_for(xp, self.options.rs_sdk) }).level;
                     if stat == 3 && level == 0 {
                         (g.record.deaths, g.record.died) = (g.record.deaths + 1, Some(g.record.ticks));
                     } else if stat == 3 && was == 0 && g.record.deaths > g.record.respawns {

@@ -51,7 +51,7 @@ local function pieces(text, most)
 end
 local function spoken(text, options, send)
     local results = {}
-    for i, piece in ipairs(pieces(text, math.max(1, math.min(options and options.maxLen or 80, 80)))) do
+    for i, piece in ipairs(pieces(text, math.max(1, math.min(options and options.maxLen or native.longest(), native.longest())))) do
         if i > 1 then sdk.waitForTicks(options and options.delayTicks or 1) end
         results[i] = send(piece)
     end

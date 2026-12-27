@@ -14,6 +14,7 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,10 +109,30 @@ impl LocIndex {
     }
 }
 
+/// What a world, and whoever runs the bots, ask of scripts.
+#[derive(Debug, Clone)]
+pub struct Rules {
+    /// Milliseconds of a game tick.
+    pub tick: u32,
+    /// How long a script may run before it waits. Others wait for it.
+    pub patience: Duration,
+    /// Bytes that one script may use.
+    pub memory: usize,
+    /// Trades are gifts of the one who starts them, except with the character of this name.
+    pub dealer: Option<String>,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules { tick: 600, patience: Duration::from_secs(1), memory: 128 << 20, dealer: None }
+    }
+}
+
 /// What the scripts of all sessions share: indexes, and ways to talk.
 #[derive(Default)]
 pub struct Shared {
-    pub(crate) bus: Bus,
+    pub(crate) bus: Rc<Bus>,
+    pub rules: Rules,
     types: RefCell<HashMap<(Kind, Pattern, Choice), Ids>>,
     compiled: RefCell<HashMap<Pattern, Rc<Regex>>>,
     /// Our own Lua code, compiled.
@@ -120,6 +141,10 @@ pub struct Shared {
 }
 
 impl Shared {
+    pub fn new(rules: Rules) -> Self {
+        Shared { rules, ..Shared::default() }
+    }
+
     /// Loads our own Lua code. Parsing it takes much longer than all else that a new bot needs, so that
     /// is done once. What only helps to find mistakes in it is left out, as every bot has a copy.
     pub(crate) fn chunk(&self, lua: &Lua, name: &'static str, source: &str) -> mlua::Result<Function> {

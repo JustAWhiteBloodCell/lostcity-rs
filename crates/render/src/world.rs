@@ -115,13 +115,7 @@ impl LocAnim {
         }
 
         // Some locs look like another one, depending on a variable.
-        let mut id = self.id;
-        let kind = config.locs.get(id as usize)?;
-        if !kind.multiloc.is_empty() {
-            let bits = config.varbits.get(kind.multivarbit as usize)?;
-            let value = bits.extract(varps.get(bits.basevar as usize).copied().unwrap_or(0));
-            id = u16::try_from(*kind.multiloc.get(value as usize)?).ok()?;
-        }
+        let id = config.shown_loc(self.id, varps)?;
         if self.model.as_ref().is_none_or(|m| (m.0, m.1) != (id, frame)) {
             self.model = settled(assets, config, id, self.shape, self.angle, self.corners, frame).map(|m| (id, frame, m));
         }

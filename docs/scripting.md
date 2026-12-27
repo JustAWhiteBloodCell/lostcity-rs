@@ -438,6 +438,9 @@ failed, `reason`; what else it has is named. Any job can also fail with `timeout
 | `sdk.getEquipmentItem(slot)` | by place: 0 head, 1 cape, 2 neck, 3 weapon, 4 body, 5 shield, 7 legs, 9 hands, 10 feet, 12 ring, 13 ammunition |
 | `sdk.findEquipmentItem(pattern)` | `bot.findEquippedItem(pattern)` is the same |
 | `sdk.getTick()` | ticks since the script began |
+| `sdk.getTime()` | the real time, in milliseconds since 1970 |
+| `sdk.getClock(time?)` | the real time in UTC, or that time: `{ year, month, day, hour, minute, second }` |
+| `sdk.matches(text, pattern)` | whether any text fits a pattern |
 | `sdk.getState()` | [all of it](#state) |
 
 ### Surroundings
@@ -592,6 +595,8 @@ These fail with `bank_not_open`, `item_not_found`, `invalid_amount`, `partial_fi
 
 | | |
 |---|---|
+| `bot.give(player, items, timeout?)` | hands over a list of `{ item, amount }` where trades are gifts (`--dealer`) |
+| `bot.buyFromClerk(item, amount)` | buys from the `--dealer` |
 | `bot.trade(player, options?)` | a whole trade. Options are below. Has `partner`, `gave`, `received`, `possiblyDropped`. Fails with `player_not_found`, `no_response`, `busy`, `declined`, `offer_failed`, `want_not_met`, `no_space` |
 | `bot.serveTrades(options?)` | trades with whoever asks. Has `trades`, a list of what `bot.trade` returns, and `reason`: `until`, `max_trades` or `timeout` |
 | `bot.tradeWith(player, timeout?, options?)` | asks, or accepts that the other asked, and waits for it to open. `options.retryOnBusy` |

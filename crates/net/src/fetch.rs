@@ -55,13 +55,32 @@ fn http_get(world: &World, path: &str) -> Result<Vec<u8>, FetchError> {
     let mut stream = connect(&world.host, world.web_port)?;
     // HTTP/1.0 keeps the body free of chunked encoding, and ends it by closing the connection.
     write!(stream, "GET {path} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n", world.host)?;
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response)?;
-    let split = response.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| FetchError::Bad(path.into()))?;
-    if response.split(|&b| b == b' ').nth(1) != Some(b"200") {
+    // Some servers keep the connection open all the same, so a length that they give counts too.
+    let (mut response, mut buffer, mut head) = (Vec::new(), [0; 16 * 1024], None);
+    loop {
+        if head.is_none()
+            && let Some(end) = response.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let lines = String::from_utf8_lossy(&response[..end]).to_ascii_lowercase();
+            head = Some((end + 4, lines.lines().find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok())));
+        }
+        if let Some((start, Some(length))) = head
+            && response.len() >= start + length
+        {
+            response.truncate(start + length);
+            break;
+        }
+        match stream.read(&mut buffer)? {
+            0 => break,
+            n => response.extend_from_slice(&buffer[..n]),
+        }
+    }
+    let (start, length) = head.ok_or_else(|| FetchError::Bad(path.into()))?;
+    let cut_off = length.is_some_and(|length| response.len() < start + length);
+    if cut_off || response.split(|&b| b == b' ').nth(1) != Some(b"200") {
         return Err(FetchError::Bad(path.into()));
     }
-    Ok(response.split_off(split + 4))
+    Ok(response.split_off(start))
 }
 
 /// Verified copies of downloaded files on disk, shared by processes. Every file is checked when

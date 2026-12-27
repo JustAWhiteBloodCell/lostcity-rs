@@ -62,6 +62,11 @@ impl<'a> Reader<'a> {
     pub fn g2(&mut self) -> i32 {
         u16::from_be_bytes(self.take()) as i32
     }
+    /// The next number of two bytes, without reading on.
+    #[inline]
+    pub fn peek2(&self) -> i32 {
+        Reader { ..*self }.g2()
+    }
     #[inline]
     pub fn g2b(&mut self) -> i32 {
         i16::from_be_bytes(self.take()) as i32

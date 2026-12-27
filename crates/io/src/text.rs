@@ -80,14 +80,17 @@ pub fn unpack_chat(packed: &[u8]) -> String {
     out
 }
 
-/// Packs at most 80 characters of chat.
-pub fn pack_chat(text: &str) -> Vec<u8> {
+/// Packs at most `limit` characters of chat, and no more than fit in a packet.
+pub fn pack_chat(text: &str, limit: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let mut pending: Option<usize> = None;
-    for c in text.chars().take(80).flat_map(char::to_lowercase) {
+    for c in text.chars().take(limit).flat_map(char::to_lowercase) {
         let mut code = TABLE.iter().position(|&t| t == c).unwrap_or(0);
         if code > 12 {
             code += 195;
+        }
+        if out.len() >= 239 {
+            break;
         }
         match (pending, code < 13) {
             (None, true) => pending = Some(code),
@@ -122,7 +125,7 @@ mod tests {
     #[test]
     fn chat() {
         for s in ["Hello there. How are you? Fine!", "Buying 100 coal, 50gp each :)", "Zzz"] {
-            assert_eq!(unpack_chat(&pack_chat(s)).trim_end(), s);
+            assert_eq!(unpack_chat(&pack_chat(s, 80)).trim_end(), s);
         }
     }
 }

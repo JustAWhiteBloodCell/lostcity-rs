@@ -37,24 +37,29 @@ struct Desk {
     count: u64,
 }
 
+/// The version of the protocol to speak with someone who asks for one.
+pub fn version(asked: Option<&str>) -> &'static str {
+    VERSIONS.into_iter().find(|v| Some(*v) == asked).unwrap_or(VERSIONS[0])
+}
+
 fn send(message: &Value) -> Result {
     let mut out = stdout().lock();
     writeln!(out, "{message}")?;
     Ok(out.flush()?)
 }
 
-fn text(text: impl Into<String>) -> Value {
+pub fn text(text: impl Into<String>) -> Value {
     json!([{ "type": "text", "text": text.into() }])
 }
 
 /// What a tool did, or why it did not. Agents get to see the latter, so it is not an error of the
 /// protocol.
-fn answer(request: &Value, answer: Answer) -> Result {
+pub fn answer(request: &Value, answer: Answer) -> Value {
     let (content, failed) = match answer {
         Ok(content) => (content, false),
         Err(why) => (text(why), true),
     };
-    send(&json!({ "jsonrpc": "2.0", "id": request, "result": { "content": content, "isError": failed } }))
+    json!({ "jsonrpc": "2.0", "id": request, "result": { "content": content, "isError": failed } })
 }
 
 fn tools() -> Value {
@@ -89,10 +94,8 @@ impl Desk {
         let Some(id) = message.get("id").filter(|_| message.get("method").is_some()) else { return Ok(()) };
         let result = match message["method"].as_str().unwrap_or_default() {
             "initialize" => {
-                let asked = message["params"]["protocolVersion"].as_str();
-                let version = VERSIONS.into_iter().find(|v| Some(*v) == asked).unwrap_or(VERSIONS[0]);
                 json!({
-                    "protocolVersion": version,
+                    "protocolVersion": version(message["params"]["protocolVersion"].as_str()),
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "lostcity", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": "Plays characters in a RuneScape world of 2004 by Lua. Start with scripting_guide, then start_bot and run_lua.",
@@ -103,9 +106,9 @@ impl Desk {
             "tools/call" => {
                 let params = &message["params"];
                 return match self.call(id, params["name"].as_str().unwrap_or_default(), &params["arguments"]) {
-                    Ok(Some(content)) => answer(id, Ok(content)),
+                    Ok(Some(content)) => send(&answer(id, Ok(content))),
                     Ok(None) => Ok(()),
-                    Err(why) => answer(id, Err(why.to_string())),
+                    Err(why) => send(&answer(id, Err(why.to_string()))),
                 };
             }
             other => return send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("no method {other}") } })),
@@ -151,7 +154,7 @@ impl Desk {
             "stop_scripts" => {
                 member.bot.stop()?;
                 for p in self.pending.remove(&id).unwrap_or_default() {
-                    answer(&p.request, Err("stopped".into()))?;
+                    send(&answer(&p.request, Err("stopped".into())))?;
                 }
                 Ok(Some(text("stopped")))
             }
@@ -182,7 +185,7 @@ impl Desk {
 
     fn dismiss(&mut self, id: SessionId, why: &str) -> Result {
         for p in self.pending.remove(&id).unwrap_or_default() {
-            answer(&p.request, Err(why.to_owned()))?;
+            send(&answer(&p.request, Err(why.to_owned())))?;
         }
         self.logs.remove(&id);
         self.fleet.log_out(&[id])
@@ -206,7 +209,7 @@ impl Desk {
                     Output::Result(code, result) => match pending.iter().position(|p| p.code == Some(code)) {
                         Some(i) => {
                             let shown = result.map(|r| text(if r.is_empty() { "(no result)".into() } else { r }));
-                            answer(&pending.remove(i).request, shown)?;
+                            send(&answer(&pending.remove(i).request, shown))?;
                         }
                         None => log.push_back(match result { Ok(r) => format!("late result: {r}"), Err(e) => format!("late error: {e}") }),
                     },
@@ -225,7 +228,7 @@ impl Desk {
                     _ => None,
                 };
                 match done {
-                    Some(done) => answer(&pending.remove(i).request, done)?,
+                    Some(done) => send(&answer(&pending.remove(i).request, done))?,
                     None => i += 1,
                 }
             }
@@ -243,7 +246,7 @@ impl Desk {
     }
 }
 
-fn base64(data: &[u8]) -> String {
+pub fn base64(data: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {

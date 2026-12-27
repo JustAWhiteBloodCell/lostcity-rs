@@ -68,8 +68,10 @@ function bot.offerItem(it, amount)
     if native.modal() ~= TRADE then return sent(false, "No trade is open", "not_open") end
     local item = choose(offerFind, offerAt, it)
     if not item then return sent(false, "No such item", "item_not_found") end
-    local wanted = prelude.amountOf(amount, count(TRADE_SIDE, item.id))
+    local carried = count(TRADE_SIDE, item.id)
+    local wanted = prelude.amountOf(amount, carried)
     if not wanted then return sent(false, "Not an amount", "invalid_amount") end
+    wanted = math.min(wanted, carried)
     return prelude.told(sent(true, ""), wanted, prelude.shift(TRADE_SIDE, item.id, wanted, 1, TRADE_SIDE, item.id), item.name, "Offered", "amountOffered")
 end
 -- Several, each { item, amount } with -1 for all.
@@ -189,21 +191,105 @@ local function deal(options)
     return result
 end
 
+-- Some worlds have made trades gifts: the screen opens for the giver alone, and accepting hands over the
+-- goods, whatever the other does. Only with one character, the dealer, trades still go both ways.
+local function isGift(it)
+    local dealer = native.dealer
+    if not dealer or native.display():lower() == dealer then return false end
+    if it == nil then return true end
+    if type(it) == "table" and it.name then return it.name:lower() ~= dealer end
+    return not matches(it, dealer)
+end
+local ONE_WAY = "Trades are one-way here: "
+local function hand(options)
+    local start, before = sdk.getTick(), tally(sdk.getInventory())
+    local result = { success = false, partner = sdk.getTradeState().partner, gave = {}, received = {} }
+    for _, it in ipairs(options.give) do
+        local offered = bot.offerItem(it.item, it.amount)
+        if not offered.success then
+            bot.declineTrade()
+            return fail(result, "offer_failed", offered.message)
+        end
+    end
+    sdk.sendAcceptTrade()
+    local function word() return said(start, "accepted trade") or said(start, "enough inventory space") or said(start, "too far away") or said(start, "no longer here") end
+    til(options.timeout or 30000, function() return word() or not isOpen() end)
+    local why = til(3 * TICK, word)
+    if isOpen() then bot.declineTrade() end
+    -- What was offered and not taken comes back a moment later.
+    til(2 * TICK, function() return not isOpen() end)
+    sdk.waitForTicks(1)
+    result.gave = gained(tally(sdk.getInventory()), before)
+    if not why or not why:lower():find("accepted trade") then
+        local full = why and why:find("space")
+        return fail(result, full and "no_space" or "declined", why or "The trade closed")
+    end
+    local list = {}
+    for i, it in ipairs(result.gave) do list[i] = it.count .. " " .. it.name end
+    result.success, result.message = true, "Gave " .. table.concat(list, ", ")
+    return result
+end
+
 -- All of a trade with one player: `give` and `want` are lists of { item, amount }, or `accept` decides
 -- by their offer. See `give` for -1.
 function bot.trade(it, options)
     options = options or {}
+    local gift = isGift(it)
+    if gift then
+        local why = options.want and #options.want > 0 and "you can only give. Ask them to give you their part with a trade of their own, and leave out `want`"
+            or not (options.give and #options.give > 0) and "say what to give. To receive something you do nothing, it lands in your backpack"
+        if why then
+            sdk.waitForTicks(1)
+            return { success = false, message = ONE_WAY .. why, reason = "want_not_met", gave = {}, received = {} }
+        end
+    end
     bot.dismissBlockingUI()
     local asked = bot.tradeWith(it, options.requestTimeout, options)
     if not asked.success then
         asked.gave, asked.received = {}, {}
         return asked
     end
-    return deal(options)
+    return gift and hand(options) or deal(options)
+end
+-- Gives items to someone nearby, who need not do anything for it: `items` is a list of { item, amount }.
+function bot.give(it, items, timeout) return bot.trade(it, { give = items, timeout = timeout or 30000, requestTimeout = timeout or 30000 }) end
+-- Buys what the dealer has in stock. It answers "buy 5 coal" with a price.
+function bot.buyFromClerk(item, amount)
+    local function no(message, reason) return { success = false, message = message, reason = reason or "no_response", gave = {}, received = {} } end
+    local dealer = native.dealer
+    if not dealer then return no("There is no clerk in this world") end
+    if not sdk.findNearbyPlayer("^" .. dealer .. "$") then return no(dealer .. " is not nearby. It stands at the east bank in Varrock (3253, 3421).", "player_not_found") end
+    local start, name = sdk.getTick(), native.display():lower() .. ": "
+    sdk.sendSay(("buy %d %s"):format(math.max(1, math.floor(amount or 1)), item:lower()))
+    local answer = til(60000, function()
+        for i = #chat, 1, -1 do
+            local m = chat[i]
+            if m.tick <= start then return nil end
+            if m.sender:lower() == dealer and m.text:lower():sub(1, #name) == name then return m.text end
+        end
+    end)
+    if not answer then return no(dealer .. " did not answer. It may be busy with someone else: try again in a moment.") end
+    local count, what, price = answer:match(": (%d+) (.+) for (%d+) coins")
+    if not count then return no(dealer .. " said: " .. answer) end
+    count, price = math.tointeger(tonumber(count)), math.tointeger(tonumber(price))
+    local coins = sdk.countInventoryItems("^coins$")
+    if coins < price then return no(("%d %s cost %d coins, and you carry %d."):format(count, what, price, coins), "offer_failed") end
+    return bot.trade("^" .. dealer .. "$", {
+        give = { { item = "^coins$", amount = price } }, retryOnBusy = true, requestTimeout = 20000, timeout = 30000,
+        accept = function(theirs)
+            local n = 0
+            for _, it in ipairs(theirs) do n = n + it.count end
+            return n >= count
+        end,
+    })
 end
 -- Trades with whoever asks, until there is enough of it.
 function bot.serveTrades(options)
     options = options or {}
+    if isGift(nil) then
+        sdk.waitForTicks(5)
+        return { success = false, reason = "error", trades = {}, message = ONE_WAY .. "there is nothing to serve. What others give you lands in your backpack by itself. To give something, use bot.give(name, { { item = pattern, amount = n } })" }
+    end
     local last, trades, done = sdk.getTick() + math.ceil((options.timeout or 600000) / TICK), {}, 0
     local function over(reason) return { success = true, message = ("%d trades, %d completed"):format(#trades, done), trades = trades, reason = reason } end
     local function welcome(name) return not options.from or matches(options.from, name) end

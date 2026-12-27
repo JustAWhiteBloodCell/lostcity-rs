@@ -91,6 +91,8 @@ pub struct LocType {
     pub raiseobject: i32,
     pub multiloc: Box<[i32]>,
     pub multivarbit: i32,
+    /// The variable that chooses if there is no varbit, on worlds of rs-sdk.
+    pub multivarp: i32,
     explicit_active: i32,
     /// Whether any option was given, including `hidden` ones.
     has_ops: bool,
@@ -133,6 +135,7 @@ impl Default for LocType {
             raiseobject: -1,
             multiloc: Box::default(),
             multivarbit: -1,
+            multivarp: -1,
             explicit_active: -1,
             has_ops: false,
         }
@@ -152,6 +155,23 @@ impl LocType {
             || !self.multiloc.is_empty()
             || if self.has_shapes { self.models.iter().any(|m| m.1 == shape) } else { shape == 10 && !self.models.is_empty() }
     }
+}
+
+/// What something looks like by the value of a varbit or, on worlds of rs-sdk, of a variable: these
+/// name both, of which one is 65535 for none.
+fn variants(r: &mut Reader) -> (i32, i32, Box<[i32]>) {
+    let bits = r.g2_opt();
+    let var = if bits == -1 || r.peek2() == 0xffff { r.g2_opt() } else { -1 };
+    (bits, var, (0..=r.g1()).map(|_| r.g2_opt()).collect())
+}
+
+/// Which of them it is now, if any.
+fn variant(varbits: &[VarBitType], varps: &[i32], bits: i32, var: i32, all: &[i32]) -> Option<u16> {
+    let value = match varbits.get(bits as usize) {
+        Some(bits) => bits.extract(*varps.get(bits.basevar as usize)?),
+        None => *varps.get(var as usize)?,
+    };
+    u16::try_from(*all.get(value as usize)?).ok()
 }
 
 impl Record for LocType {
@@ -210,10 +230,7 @@ impl Record for LocType {
             73 => self.forcedecor = true,
             74 => self.breakroutefinding = true,
             75 => self.raiseobject = r.g1(),
-            77 => {
-                self.multivarbit = r.g2();
-                self.multiloc = (0..=r.g1()).map(|_| r.g2_opt()).collect();
-            }
+            77 => (self.multivarbit, self.multivarp, self.multiloc) = variants(r),
             _ => return false,
         }
         true
@@ -257,6 +274,10 @@ pub struct NpcType {
     pub contrast: i32,
     pub headicon: i32,
     pub turnspeed: i32,
+    /// Other NPCs that this one looks like, on worlds of rs-sdk.
+    pub multinpc: Box<[i32]>,
+    pub multivarbit: i32,
+    pub multivarp: i32,
 }
 
 impl Default for NpcType {
@@ -283,6 +304,9 @@ impl Default for NpcType {
             contrast: 0,
             headicon: -1,
             turnspeed: 32,
+            multinpc: Box::default(),
+            multivarbit: -1,
+            multivarp: -1,
         }
     }
 }
@@ -317,6 +341,7 @@ impl Record for NpcType {
             101 => self.contrast = r.g1b() * 5,
             102 => self.headicon = r.g2(),
             103 => self.turnspeed = r.g2(),
+            106 => (self.multivarbit, self.multivarp, self.multinpc) = variants(r),
             _ => return false,
         }
         true
@@ -765,6 +790,18 @@ pub struct Configs {
 }
 
 impl Configs {
+    /// The type that a loc shows as with these variables. `None` if it shows nothing.
+    pub fn shown_loc(&self, id: u16, varps: &[i32]) -> Option<u16> {
+        let kind = self.locs.get(id as usize)?;
+        if kind.multiloc.is_empty() { Some(id) } else { variant(&self.varbits, varps, kind.multivarbit, kind.multivarp, &kind.multiloc) }
+    }
+
+    /// The same for an NPC.
+    pub fn shown_npc(&self, id: u16, varps: &[i32]) -> Option<u16> {
+        let kind = self.npcs.get(id as usize)?;
+        if kind.multinpc.is_empty() { Some(id) } else { variant(&self.varbits, varps, kind.multivarbit, kind.multivarp, &kind.multinpc) }
+    }
+
     /// Cycles that a frame of a sequence shows for, at least 1.
     pub fn delay(&self, seq: &SeqType, index: i32) -> i32 {
         let Some(frame) = usize::try_from(index).ok().and_then(|i| seq.frames.get(i)) else { return 1 };

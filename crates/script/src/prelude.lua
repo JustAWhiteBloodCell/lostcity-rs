@@ -1,8 +1,8 @@
 -- The world as scripts see it. `sdk` looks and acts at once; `bot` does whole jobs and waits for how
 -- they end. Names and results are those of rs-sdk, so that its scripts carry over line by line.
--- Times are in milliseconds, as there, and pass in game ticks of about 600.
+-- Times are in milliseconds, as there, and pass in game ticks.
 local native, main = ...
-local TICK = 600
+local TICK = native.TICK
 
 -- Compiled code could break out of here, so only text loads.
 local loadText = load
@@ -25,6 +25,25 @@ end
 local function matches(pattern, name)
     if type(pattern) == "function" then return pattern(name) end
     return native.matches(name, parts(pattern))
+end
+-- For any text, such as what someone said.
+function sdk.matches(text, pattern) return matches(pattern, text) end
+
+-- The real clock, in milliseconds since 1970, and what it reads in UTC.
+function sdk.getTime() return native.time() end
+function sdk.getClock(time)
+    local seconds = (time or native.time()) // 1000
+    local days, rest = seconds // 86400, seconds % 86400
+    -- Years begin in March here, so that a leap day is the last of them.
+    local z = days + 719468
+    local era = z // 146097
+    local doe = z % 146097
+    local yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    local doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    local mp = (5 * doy + 2) // 153
+    local month = mp < 10 and mp + 3 or mp - 9
+    return { year = yoe + era * 400 + (month <= 2 and 1 or 0), month = month, day = doy - (153 * mp + 2) // 5 + 1,
+        hour = rest // 3600, minute = rest // 60 % 60, second = rest % 60 }
 end
 
 -- What was looked up stays until the next tick, as nothing around the player changes before.
@@ -385,10 +404,10 @@ function sdk.sendRandomizeCharacterDesign()
     return sent(true, "Chosen by chance")
 end
 function sdk.sendSetTab(tab) return answer(native.tab(tab), "open tab " .. tab) end
--- The game carries 80 characters. For more there are `say` and `dm`.
+-- The game carries 80 characters, some worlds more. For longer texts there are `say` and `dm`.
 local function spoken(text)
-    local result = sent(true, "Sent")
-    result.data = { sent = math.min(#text, 80), truncated = #text > 80, finalText = text:sub(1, 80) }
+    local result, most = sent(true, "Sent"), native.longest()
+    result.data = { sent = math.min(#text, most), truncated = #text > most, finalText = text:sub(1, most) }
     return result
 end
 function sdk.sendSay(text) native.say(text) return spoken(text) end
@@ -487,6 +506,47 @@ function bots.set(key, value) native.set(key, value) end
 -- Sets a value only if it still is what it was, to agree on who does what. nil means unset.
 function bots.claim(key, value, was) return native.claim(key, value, was) end
 
+-- Notes that all characters of the same user can read and write, and that stay.
+shared = { get = native.note, set = native.setNote }
+
+-- Loads something from the library: what it returns. It runs once for each script.
+local modules, loading = {}, {}
+function use(name)
+    if modules[name] == nil then
+        local code = native.module(name)
+        if not code then error(("there is no %q in the library"):format(tostring(name)), 2) end
+        if loading[name] then error(("%q loads itself"):format(name), 2) end
+        local chunk, why = load(code, "@" .. name .. ".lua")
+        if not chunk then error(why, 2) end
+        loading[name] = true
+        local result = chunk()
+        loading[name] = nil
+        modules[name] = result == nil and true or result
+    end
+    return modules[name]
+end
+
+-- Tells whoever watches over scripts of what fails. What jobs ask of other jobs does not count.
+local busy = setmetatable({}, { __mode = "k" })
+local function ended(name, thread, ok, first, ...)
+    busy[thread] = nil
+    if not ok then
+        native.failed(name, tostring(first))
+        error(first, 0)
+    end
+    if type(first) == "table" and first.success == false then native.failed(name, tostring(first.message or first.reason or "")) end
+    return first, ...
+end
+local function watched(name, job)
+    if not native.failed then return job end
+    return function(...)
+        local thread = coroutine.running()
+        if busy[thread] then return job(...) end
+        busy[thread] = true
+        return ended(name, thread, pcall(job, ...))
+    end
+end
+
 -- Whole jobs are many, and most scripts use few or none, so they load when a name is first asked for.
 -- Every job takes a tick at least, so that a script which tries again and again does not hold up all bots.
 local passed = {
@@ -504,7 +564,7 @@ local function bring(name)
     native.library(name)(native, passed.tools)
     for key, job in next, bot do
         -- What only looks is no job, and most jobs begin by reading away what is in the way.
-        if not known[key] and not key:find("^get") and not key:find("^find") and key ~= "dismissBlockingUI" then bot[key] = function(...) return took(tick, job(...)) end end
+        if not known[key] and not key:find("^get") and not key:find("^find") and key ~= "dismissBlockingUI" then bot[key] = watched("bot." .. key, function(...) return took(tick, job(...)) end) end
     end
 end
 local function lazy(place, prefix)
@@ -535,7 +595,27 @@ end
 function sdk.getRandomEvent() return guarded or native.trouble() or nil end
 passed.random = random
 
-local program = main and spawn(main)
+-- Requests that scripts make by themselves count as well.
+if native.failed then
+    local requests = {}
+    for name, f in next, sdk do if name:find("^send") or name:find("^wait") then requests[name] = f end end
+    for name, f in next, requests do sdk[name] = watched("sdk." .. name, f) end
+end
+
+-- Scripts that run alone start where everything works: every new character is on Tutorial Island.
+local function onIsland()
+    local p = me()
+    return p.x > 3050 and p.x < 3160 and p.z > 3050 and p.z < 3135
+end
+local program = main and spawn(native.failed and function()
+    for _ = 1, 4 do
+        if not onIsland() then break end
+        local result = bot.skipTutorial()
+        sdk.waitForTicks(6)
+        print("--- leaving Tutorial Island: " .. (onIsland() and result.message or "done"))
+    end
+    main()
+end or main)
 local function run(task)
     local args = task.args
     task.args = nil
@@ -567,6 +647,7 @@ local function attend()
         if not solver.ready(name, about) then return false end
         guarded = name
         guard = { thread = coroutine.create(function()
+            busy[coroutine.running()] = true
             local since = tick
             local ok, result = xpcall(solver.solve, traced, name, about)
             if not ok then result = sent(false, result, "error") native.ignore(name, about, 100) end
@@ -604,12 +685,16 @@ return function(event, now, value, more)
         spawn(function()
             local result = table.pack(xpcall(more, traced))
             local shown = {}
-            for i = 2, result.n do shown[#shown + 1] = show(result[i]) end
+            for i = 2, result.n do shown[#shown + 1] = result[1] and show(result[i]) or tostring(result[i]) end
             native.result(value, result[1], table.concat(shown, "\n"))
         end)
         tasks[#tasks].eval = value
     elseif event == "stop" then
         tasks, handlers, guard, guarded = {}, {}, nil, nil
+    elseif event == "past" then
+        heard = heard + 1
+        value.tick, value.observationId = 0, heard
+        chat[#chat + 1] = value
     elseif event == "chat" then
         heard = heard + 1
         -- Comes ahead of the tick that it belongs to, in which scripts can see it first.

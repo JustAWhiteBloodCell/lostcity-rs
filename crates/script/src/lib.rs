@@ -5,25 +5,28 @@
 
 mod bus;
 mod events;
+mod fuse;
 mod index;
 mod journey;
 mod native;
 
-pub use bus::Data;
-pub use index::Shared;
+pub use bus::{Bus, Data};
+pub use index::{Rules, Shared};
+pub use native::{BACKPACK, SKILLS, WORN};
 
 use bus::Inbox;
 use index::{Kind, Pattern};
 
 use lc_client::{Event, Message, MessageKind, Session};
 use mlua::{ChunkMode, Function, HookTriggers, IntoLuaMulti, Lua, LuaOptions, StdLib, Table, VmState};
+use fuse::Fuse;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::LazyLock,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const PRELUDE: &str = include_str!("prelude.lua");
@@ -40,10 +43,6 @@ const LIBRARIES: [(&str, &str); 8] = [
 ];
 /// The session, while a script runs.
 const SESSION: &str = "session";
-/// How long a script may run before it waits. Others wait for it.
-const PATIENCE: Duration = Duration::from_secs(1);
-/// Bytes that one script may use.
-const MEMORY: usize = 128 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -67,6 +66,9 @@ pub enum Output {
 /// A script that plays one session.
 pub struct Bot {
     shared: Rc<Shared>,
+    bus: Rc<Bus>,
+    /// For scripts that nobody watches.
+    fuse: Option<Rc<RefCell<Fuse>>>,
     name: String,
     lua: Lua,
     handle: Function,
@@ -129,20 +131,27 @@ impl Bot {
     /// Gets a script ready, as its file name and contents. Without one, the bot waits for code from
     /// [`Bot::eval`]. `name` is what other bots know it by. `output` may not use the bot.
     pub fn new(shared: Rc<Shared>, name: &str, script: Option<(&str, &str)>, output: impl Fn(Output) + 'static) -> Result<Self, String> {
-        let inbox = shared.bus.join(name).ok_or_else(|| format!("there is a bot called {name} already"))?;
-        Self::build(shared.clone(), name, inbox, script, output).map_err(|e| {
-            shared.bus.leave(name);
-            e.to_string()
+        let bus = shared.bus.clone();
+        Self::join(shared, bus, name, script, false, output)
+    }
+
+    /// The same, but it only hears of the bots that have the same bus. With `alone`, nobody is there to
+    /// look after the script: it gets out of the tutorial first, and [`Bot::blown`] tells when it is stuck.
+    pub fn join(shared: Rc<Shared>, bus: Rc<Bus>, name: &str, script: Option<(&str, &str)>, alone: bool, output: impl Fn(Output) + 'static) -> Result<Self, String> {
+        let inbox = bus.join(name).ok_or_else(|| format!("there is a bot called {name} already"))?;
+        Self::build(shared, bus.clone(), name, inbox, script, alone, output).map_err(|e| {
+            bus.leave(name);
+            tidy(&e.to_string())
         })
     }
 
-    fn build(shared: Rc<Shared>, name: &str, inbox: Inbox, script: Option<(&str, &str)>, output: impl Fn(Output) + 'static) -> mlua::Result<Self> {
+    fn build(shared: Rc<Shared>, bus: Rc<Bus>, name: &str, inbox: Inbox, script: Option<(&str, &str)>, alone: bool, output: impl Fn(Output) + 'static) -> mlua::Result<Self> {
         // Scripts can come from anyone, so they get no files, processes or native code.
         let lua = Lua::new_with(StdLib::COROUTINE | StdLib::TABLE | StdLib::STRING | StdLib::UTF8 | StdLib::MATH, LuaOptions::default())?;
         for reader in ["dofile", "loadfile"] {
             lua.globals().set(reader, mlua::Nil)?;
         }
-        lua.set_memory_limit(MEMORY)?;
+        lua.set_memory_limit(shared.rules.memory)?;
         let deadline = Rc::new(Cell::new(Instant::now()));
         let late: Rc<RefCell<Option<String>>> = Rc::default();
         let (limit, noted) = (deadline.clone(), late.clone());
@@ -161,17 +170,24 @@ impl Bot {
             *noted = Some(format!("{place}:{}: ran for too long without waiting", debug.current_line().unwrap_or(0)));
             Ok(VmState::Yield)
         })?;
-        let native = native::functions(&lua, &shared, name, inbox.clone())?;
+        let native = native::functions(&lua, &shared, &bus, name, inbox.clone())?;
         let heard: Rc<RefCell<HashSet<String>>> = Rc::default();
         let hear = heard.clone();
         native.set("listen", lua.create_function(move |_, event: String| Ok(hear.borrow_mut().insert(event)))?)?;
         native::remember(&lua, &shared);
+        let fuse: Option<Rc<RefCell<Fuse>>> = alone.then(Rc::default);
+        if let Some(fuse) = fuse.clone() {
+            native.set("failed", lua.create_function(move |lua, (job, why): (String, String)| {
+                native::with(lua, |s| { fuse.borrow_mut().failed(s, &job, &why); Ok(()) })
+            })?)?;
+        }
+        let patience = shared.rules.patience;
         let (start, put_aside) = (deadline.clone(), late.clone());
         // Why the script that ran last was put aside. Whatever runs next gets the full time.
         native.set("late", lua.create_function(move |_, (): ()| {
             let why = put_aside.borrow_mut().take();
             if why.is_some() {
-                start.set(Instant::now() + PATIENCE);
+                start.set(Instant::now() + patience);
             }
             Ok(why)
         })?)?;
@@ -193,7 +209,7 @@ impl Bot {
         let ready = pictures.clone();
         native.set("picture", lua.create_function(move |_, (): ()| Ok(ready.borrow_mut().pop_front()))?)?;
         native.set("result", lua.create_function(move |_, (id, ok, text): (u64, bool, String)| {
-            output(Output::Result(id, if ok { Ok(text) } else { Err(text) }));
+            output(Output::Result(id, if ok { Ok(text) } else { Err(tidy(&text)) }));
             Ok(())
         })?)?;
         let main = script.map(|(file, source)| lua.load(source).set_name(format!("@{file}")).set_mode(ChunkMode::Text).into_function()).transpose()?;
@@ -207,12 +223,17 @@ impl Bot {
         let handle = prelude.call((native, main))?;
         // Making all this leaves garbage behind.
         lua.gc_collect()?;
-        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, pictures, watch, late, tick: 0, wake: 0, status: Status::Waiting })
+        Ok(Bot { shared, bus, fuse, name: name.to_owned(), lua, handle, deadline, inbox, heard, pictures, watch, late, tick: 0, wake: 0, status: Status::Waiting })
     }
 
     /// Hands over a picture that the script asked for, as where it is or why there is none.
     pub fn picture(&self, at: String) {
         self.pictures.borrow_mut().push_back(at);
+    }
+
+    /// Why the script should be stopped, if it keeps failing at the same thing.
+    pub fn blown(&self) -> Option<String> {
+        self.fuse.as_ref()?.borrow().blown.clone()
     }
 
     pub fn status(&self) -> &Status {
@@ -229,6 +250,16 @@ impl Bot {
             }
             self.status = Status::Running;
             session.hurry = true;
+            // Whoever comes to look wants to know what was said before.
+            if self.fuse.is_none() {
+                let past: Vec<_> = session.game().messages.iter().cloned().collect();
+                for m in &past {
+                    let told = self.message(m).and_then(|m| self.call(session, ("past", 0, m)));
+                    if told.is_err() {
+                        break;
+                    }
+                }
+            }
         }
         if self.status != Status::Running {
             return;
@@ -289,7 +320,7 @@ impl Bot {
 
     /// Returns whether the script goes on, and from which tick.
     fn call(&self, session: &mut Session, what: impl IntoLuaMulti) -> mlua::Result<(bool, u64)> {
-        self.deadline.set(Instant::now() + PATIENCE);
+        self.deadline.set(Instant::now() + self.shared.rules.patience);
         // A mistake in here must not end the other bots of the process.
         let next = catch_unwind(AssertUnwindSafe(|| self.lua.scope(|scope| {
             self.lua.set_named_registry_value(SESSION, scope.create_any_userdata_ref_mut(session)?)?;
@@ -304,9 +335,14 @@ impl Bot {
     }
 }
 
+/// Why some code cannot be a script, if so. Does not run it.
+pub fn check(file: &str, code: &str) -> Result<(), String> {
+    Lua::new().load(code).set_name(format!("@{file}")).set_mode(ChunkMode::Text).into_function().map(drop).map_err(|e| tidy(&e.to_string()).trim_start_matches("syntax error: ").to_owned())
+}
+
 impl Drop for Bot {
     fn drop(&mut self) {
-        self.shared.bus.leave(&self.name);
+        self.bus.leave(&self.name);
     }
 }
 

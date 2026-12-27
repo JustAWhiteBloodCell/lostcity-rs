@@ -1,6 +1,7 @@
 use crate::{Target, Appearance, Npc, Player, Ui};
 use crate::event::Message;
 use lc_cache::{Assets, CollisionMap, Layer, Loc, SIZE, Scene, config::{Configs, LocType}};
+use std::sync::LazyLock;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -351,13 +352,7 @@ impl Game {
 
     /// The id of that type.
     pub fn shown_loc(&self, id: u16, config: &Configs) -> Option<u16> {
-        let kind = config.locs.get(id as usize)?;
-        if kind.multiloc.is_empty() {
-            return Some(id);
-        }
-        let bits = config.varbits.get(kind.multivarbit as usize)?;
-        let value = bits.extract(*self.varps.get(bits.basevar as usize)?);
-        u16::try_from(*kind.multiloc.get(value as usize)?).ok()
+        config.shown_loc(id, &self.varps)
     }
 
     /// Replaces what blocks movement on one layer of a tile.
@@ -521,9 +516,20 @@ pub(crate) const XP: [i32; 99] = {
 };
 
 /// Level reached at an amount of experience.
-pub(crate) fn level_for(xp: i32) -> u8 {
-    XP[..98].partition_point(|&need| xp >= need) as u8 + 1
+pub(crate) fn level_for(xp: i32, rs_sdk: bool) -> u8 {
+    let table = if rs_sdk { &RS_SDK_XP } else { &XP };
+    table[..98].partition_point(|&need| xp >= need) as u8 + 1
 }
+
+/// Worlds of rs-sdk need less for the higher levels: 998,458 for level 99.
+static RS_SDK_XP: LazyLock<[i32; 99]> = LazyLock::new(|| {
+    let mut sum = 0;
+    std::array::from_fn(|i| {
+        let level = (i + 1) as f64;
+        sum += (level + 2f64.powf(level / 10.0) * 300.0) as i32;
+        sum / 4
+    })
+});
 
 #[cfg(test)]
 mod tests {
@@ -532,7 +538,10 @@ mod tests {
     #[test]
     fn levels() {
         for (xp, level) in [(0, 1), (82, 1), (83, 2), (1_153, 9), (1_154, 10), (101_333, 50), (737_627, 70), (13_034_430, 98), (13_034_431, 99), (200_000_000, 99)] {
-            assert_eq!(level_for(xp), level, "{xp}");
+            assert_eq!(level_for(xp, false), level, "{xp}");
+        }
+        for (xp, level) in [(0, 1), (79, 1), (80, 2), (998_457, 98), (998_458, 99)] {
+            assert_eq!(level_for(xp, true), level, "{xp}");
         }
     }
 }

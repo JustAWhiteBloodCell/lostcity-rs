@@ -75,6 +75,8 @@ pub mod server {
     pub const MAP_ANIM: u8 = 233;
     pub const OBJ_ADD: u8 = 60;
     pub const SOUND_AREA: u8 = 91;
+    /// Not part of the revision: rs-sdk added it.
+    pub const MESSAGE_WORLD: u8 = 255;
 }
 
 /// Client to server.
@@ -160,5 +162,5 @@ pub const SIZES: [i8; 256] = [
     0, 0, 2, 1, -1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0,
     4, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 4, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 1, 0, 0, 0, 0,
-    0, 0, 0, -1, 4, 0, 0, 1, 0, 0, 0, 0, 2, 10, 0, 0,
+    0, 0, 0, -1, 4, 0, 0, 1, 0, 0, 0, 0, 2, 10, 0, -1,
 ];

@@ -367,12 +367,17 @@ impl Session {
         }
     }
 
+    /// How many characters of chat go out at once.
+    pub fn longest_chat(&self) -> usize {
+        if self.options.rs_sdk { 400 } else { 80 }
+    }
+
     pub fn say(&mut self, message: &str) {
         self.say_styled(message, 0, 0);
     }
 
     pub fn say_styled(&mut self, message: &str, colour: u8, effect: u8) {
-        let packed = text::pack_chat(message);
+        let packed = text::pack_chat(message, self.longest_chat());
         self.out.op(MESSAGE_PUBLIC);
         self.out.sized(|w| {
             w.p1(colour as i32);
@@ -395,7 +400,7 @@ impl Session {
     }
 
     pub fn message_friend(&mut self, name: &str, message: &str) {
-        let packed = text::pack_chat(message);
+        let packed = text::pack_chat(message, self.longest_chat());
         let hash = text::to_userhash(name);
         self.out.op(MESSAGE_PRIVATE);
         self.out.sized(|w| {

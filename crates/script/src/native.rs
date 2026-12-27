@@ -2,7 +2,7 @@
 
 use crate::{
     Data, Kind, Pattern, SESSION, Shared,
-    bus::Inbox,
+    bus::{Bus, Inbox},
     index::{Choice, Query, is_shown},
     journey,
 };
@@ -16,15 +16,15 @@ use std::{
 };
 
 /// Components of the backpack and of what is worn.
-pub(crate) const BACKPACK: u16 = 3214;
-pub(crate) const WORN: u16 = 1688;
+pub const BACKPACK: u16 = 3214;
+pub const WORN: u16 = 1688;
 
-const SKILLS: [&str; 21] = [
+pub const SKILLS: [&str; 21] = [
     "Attack", "Defence", "Strength", "Hitpoints", "Ranged", "Prayer", "Magic", "Cooking", "Woodcutting", "Fletching", "Fishing",
     "Firemaking", "Crafting", "Smithing", "Mining", "Herblore", "Agility", "Thieving", "Slayer", "Farming", "Runecraft",
 ];
 
-fn with<R>(lua: &Lua, act: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+pub(crate) fn with<R>(lua: &Lua, act: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
     lua.named_registry_value::<AnyUserData>(SESSION)?.borrow_mut_scoped(act)?
 }
 
@@ -228,10 +228,12 @@ fn npcs(lua: &Lua, s: &mut Session, (query, best): Search) -> Result<Answer> {
     let (game, config, now) = (s.game(), &s.assets().config, s.cycle());
     let survey = Surveyor::of(lua, game);
     Ok(seek(&known(lua, query)?, |ids| {
-        let found = game.npcs.iter().filter(|n| ids.binary_search(&n.kind).is_ok()).filter_map(|npc| {
+        // Some look like others, depending on a variable.
+        let shown = game.npcs.iter().filter_map(|n| Some((n, config.shown_npc(n.kind, &game.varps)?)));
+        let found = shown.filter(|(_, kind)| ids.binary_search(kind).is_ok()).filter_map(|(npc, kind)| {
             let [hp, max, fights, anim, spot] = condition(&npc.entity, now);
-            let name = config.npcs.get(npc.kind as usize)?.name.as_deref()?;
-            Some(Found { id: npc.kind, name, tile: npc.entity.tile(), goal: NEXT_TO, more: [npc.index.into(), hp, max, fights, anim, spot, number(npc.entity.facing)] })
+            let name = config.npcs.get(kind as usize)?.name.as_deref()?;
+            Some(Found { id: kind, name, tile: npc.entity.tile(), goal: NEXT_TO, more: [npc.index.into(), hp, max, fights, anim, spot, number(npc.entity.facing)] })
         });
         answer(&survey, found, best)
     }))
@@ -461,7 +463,7 @@ fn verb(s: &Session, Doing(kind, number): Doing) -> Option<Verb> {
 }
 
 /// Makes the table of functions.
-pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Result<Table> {
+pub fn functions(lua: &Lua, shared: &Rc<Shared>, bus: &Rc<Bus>, name: &str, inbox: Inbox) -> Result<Table> {
     let table = lua.create_table()?;
     fn add<A: FromLuaMulti, R: IntoLuaMulti>(lua: &Lua, table: &Table, name: &str, act: impl Fn(&Lua, &mut Session, A) -> Result<R> + 'static) -> Result<()> {
         table.set(name, lua.create_function(move |lua, args: A| with(lua, |s| act(lua, s, args)))?)
@@ -519,6 +521,7 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
     add(lua, t, "tab", |_, s, tab: u8| Ok(tab < 14 && { s.select_tab(tab); true }))?;
     add(lua, t, "say", |_, s, text: String| { s.say(&text); Ok(()) })?;
     add(lua, t, "tell", |_, s, (name, text): (String, String)| { s.message_friend(&name, &text); Ok(()) })?;
+    add(lua, t, "longest", |_, s, (): ()| Ok(s.longest_chat()))?;
     add(lua, t, "command", |_, s, text: String| { s.command(&text); Ok(()) })?;
     add(lua, t, "logout", |_, s, (): ()| Ok(s.logout()))?;
     add(lua, t, "design", |_, s, (female, seed): (bool, Option<u32>)| {
@@ -535,12 +538,14 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
     }))?;
     add(lua, t, "modal", |_, s, (): ()| Ok(s.game().ui.main))?;
     add(lua, t, "varp", |_, s, id: usize| Ok(s.game().varps.get(id).copied()))?;
-    let (shared, own): (Rc<Shared>, String) = (shared.clone(), name.to_owned());
+    table.set("TICK", shared.rules.tick)?;
+    table.set("dealer", shared.rules.dealer.as_deref())?;
+    let (shared, own): (Rc<Bus>, String) = (bus.clone(), name.to_owned());
     table.set("name", name)?;
     let s = shared.clone();
-    table.set("bots", lua.create_function(move |_, (): ()| Ok(s.bus.names()))?)?;
+    table.set("bots", lua.create_function(move |_, (): ()| Ok(s.names()))?)?;
     let (s, me) = (shared.clone(), own);
-    table.set("send", lua.create_function(move |_, (to, data): (Option<String>, Data)| Ok(s.bus.send(&me, to.as_deref(), &data)))?)?;
+    table.set("send", lua.create_function(move |_, (to, data): (Option<String>, Data)| Ok(s.send(&me, to.as_deref(), &data)))?)?;
     table.set("mail", lua.create_function(move |lua, (): ()| {
         let list = lua.create_table()?;
         for (from, message) in inbox.take() {
@@ -552,16 +557,22 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
         Ok(list)
     })?)?;
     let s = shared.clone();
-    table.set("get", lua.create_function(move |_, key: String| Ok(s.bus.get(&key)))?)?;
+    table.set("get", lua.create_function(move |_, key: String| Ok(s.get(&key)))?)?;
     let s = shared.clone();
-    table.set("set", lua.create_function(move |_, (key, value): (String, Data)| { s.bus.set(key, value); Ok(()) })?)?;
+    table.set("set", lua.create_function(move |_, (key, value): (String, Data)| { s.set(key, value); Ok(()) })?)?;
     table.set("claim", lua.create_function(move |_, (key, value, was): (String, Data, Data)| {
-        let free = shared.bus.get(&key) == was;
+        let free = shared.get(&key) == was;
         if free {
-            shared.bus.set(key, value);
+            shared.set(key, value);
         }
         Ok(free)
     })?)?;
+    let b = bus.clone();
+    table.set("note", lua.create_function(move |_, key: String| Ok(b.note(&key)))?)?;
+    let b = bus.clone();
+    table.set("module", { let b = bus.clone(); lua.create_function(move |_, name: String| Ok(b.module(&name).map(|m| m.to_string())))? })?;
+    table.set("setNote", lua.create_function(move |_, (key, value): (String, Data)| b.set_note(&key, value).map_err(Error::runtime))?)?;
+    table.set("time", lua.create_function(|_, ()| Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)))?)?;
     table.set("traceback", lua.create_function(|lua, text: String| lua.traceback(Some(&text), 1))?)?;
     // Whether a name matches, for what has no index.
     table.set("matches", lua.create_function(|lua, (name, text, exact_case): (String, String, bool)| {

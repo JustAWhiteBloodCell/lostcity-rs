@@ -180,8 +180,9 @@ function bot.pickupItem(it)
 end
 -- Every one of them if not told how many.
 function bot.dropItem(it, amount)
-    if amount == nil or amount == "all" then amount = math.huge end
+    if amount == nil or amount == "all" or amount == -1 then amount = math.huge end
     if type(amount) ~= "number" or amount <= 0 then return sent(false, "Not an amount", "invalid_amount") end
+    if not prelude.carried(it) then return sent(false, "Nothing like that in the backpack", "item_not_found") end
     local dropped = 0
     while dropped < amount do
         local item = prelude.carried(it)

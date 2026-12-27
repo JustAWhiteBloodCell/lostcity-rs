@@ -45,7 +45,7 @@ impl Fleet {
     pub fn new(world: &World, files: &Files, mut driver: Driver) -> Self {
         driver.gather(GATHER);
         let (world, files) = (world.clone(), files.clone());
-        Fleet { driver, members: BTreeMap::new(), shared: Rc::default(), ticks: 0, world, files, studios: HashMap::new(), pictures: 0 }
+        Fleet { driver, members: BTreeMap::new(), shared: Rc::new(Shared::new(crate::rules().clone())), ticks: 0, world, files, studios: HashMap::new(), pictures: 0 }
     }
 
     /// Draws what a player would see now, as a PNG file.
