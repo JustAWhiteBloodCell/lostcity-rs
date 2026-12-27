@@ -70,6 +70,16 @@ pub fn is_shown(option: &str) -> bool {
     !option.eq_ignore_ascii_case("hidden")
 }
 
+/// What random events put in the place of rocks, chests, trees and fishing spots to harm those who go on.
+/// Nobody wants to find them.
+fn is_trap(kind: Kind, id: u16) -> bool {
+    match kind {
+        Kind::Loc => (2119..=2141).contains(&id),
+        Kind::Npc => matches!(id, 403..=406 | 444..=452),
+        Kind::Obj => false,
+    }
+}
+
 /// Patterns to remember. Scripts use a handful each.
 const PATTERNS: usize = 2048;
 /// With more types than this, going through all locs is no slower.
@@ -172,7 +182,7 @@ impl Shared {
             }
         };
         let pick = |types: &mut dyn Iterator<Item = Type>| -> Ids {
-            types.zip(0u16..).filter(|((name, ops), _)| name.is_some_and(|n| regex.is_match(n)) && offers(ops)).map(|(_, id)| id).collect()
+            types.zip(0u16..).filter(|((name, ops), _)| name.is_some_and(|n| regex.is_match(n)) && offers(ops)).map(|(_, id)| id).filter(|&id| !is_trap(kind, id)).collect()
         };
         let ids = match kind {
             Kind::Loc => pick(&mut config.locs.iter().map(|k| (k.name.as_deref(), &k.op[..]))),

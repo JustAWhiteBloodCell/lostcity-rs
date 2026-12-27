@@ -1,7 +1,7 @@
 //! Following a way across the world, through the doors on it. What is done here is what has to look at
 //! many tiles; the jobs in Lua decide and wait.
 
-use lc_cache::{Layer, Route, SIZE, Tile, is_door};
+use lc_cache::{Layer, Route, SIZE, Tile, beyond_wall, opens};
 use lc_client::{Game, Session};
 use mlua::{Error, Lua, Result, Value, Variadic};
 
@@ -82,11 +82,18 @@ fn door(s: &Session, (ax, az): (i32, i32), (bx, bz): (i32, i32)) -> Option<[i64;
     // Doors are on either tile, or on one next to both when the step is diagonal.
     let tiles = [(bx, bz), (ax, az), (ax, bz), (bx, az)];
     let locs = tiles.into_iter().flat_map(|(x, z)| [Layer::Wall, Layer::Ground].map(|layer| game.loc_at(game.level, x, z, layer)));
-    locs.flatten().find_map(|l| {
-        let kind = game.resolve_loc(l.id, config).filter(|k| is_door(k, l.shape))?;
+    let doors = || locs.clone().flatten().filter_map(|l| {
+        let kind = game.resolve_loc(l.id, config).filter(|k| opens(l.id, k, l.shape))?;
         let op = kind.op.iter().position(|o| o.as_deref().is_some_and(|o| o.eq_ignore_ascii_case("open")))?;
-        Some([l.x.into(), l.z.into(), l.id.into(), op as i64 + 1])
-    })
+        Some((l, [l.x.into(), l.z.into(), l.id.into(), op as i64 + 1]))
+    });
+    // Both tiles may have one, of which the other leads elsewhere.
+    let between = |x: i32, z: i32, angle: u8| {
+        let (dx, dz) = beyond_wall(angle);
+        let other = (x + dx, z + dz);
+        ((x, z), other) == ((ax, az), (bx, bz)) || ((x, z), other) == ((bx, bz), (ax, az))
+    };
+    doors().find(|(l, _)| l.shape == 0 && between(l.x, l.z, l.angle)).or_else(|| doors().next()).map(|(_, door)| door)
 }
 
 /// Goes on along the way. Returns "walk" and the number of steps it takes until there is more to do,

@@ -7,7 +7,7 @@ use crate::{
     journey,
 };
 use lc_cache::{CollisionMap, config::ObjType};
-use lc_client::{Entity, Game, Goal, Item, Reach, Session, Target, Verb};
+use lc_client::{Entity, Game, Goal, Item, ModelRef, Reach, Session, Target, Verb};
 use mlua::{AnyUserData, Error, FromLua, FromLuaMulti, IntoLuaMulti, Lua, MultiValue, Result, Table, Value, Variadic};
 use std::{
     cell::{OnceCell, RefCell},
@@ -16,8 +16,8 @@ use std::{
 };
 
 /// Components of the backpack and of what is worn.
-const BACKPACK: u16 = 3214;
-const WORN: u16 = 1688;
+pub(crate) const BACKPACK: u16 = 3214;
+pub(crate) const WORN: u16 = 1688;
 
 const SKILLS: [&str; 21] = [
     "Attack", "Defence", "Strength", "Hitpoints", "Ranged", "Prayer", "Magic", "Cooking", "Woodcutting", "Fletching", "Fishing",
@@ -528,6 +528,11 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
     })?;
     add(lua, t, "hasTab", |_, s, tab: usize| Ok(s.game().ui.tabs.get(tab).is_some_and(Option::is_some)))?;
     add(lua, t, "text", |_, s, component: u16| Ok(s.text(component).map(str::to_owned)))?;
+    add(lua, t, "refuge", crate::events::refuge)?;
+    add(lua, t, "object", |_, s, component: u16| Ok(match s.game().ui.overrides.get(&component).and_then(|o| o.model) {
+        Some(ModelRef::Object { id, .. }) => Some(id),
+        _ => None,
+    }))?;
     add(lua, t, "modal", |_, s, (): ()| Ok(s.game().ui.main))?;
     add(lua, t, "varp", |_, s, id: usize| Ok(s.game().varps.get(id).copied()))?;
     let (shared, own): (Rc<Shared>, String) = (shared.clone(), name.to_owned());

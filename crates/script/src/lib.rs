@@ -4,6 +4,7 @@
 //! on when the server has finished a game tick. See `docs/scripting.md` for what scripts can do.
 
 mod bus;
+mod events;
 mod index;
 mod journey;
 mod native;
@@ -27,7 +28,7 @@ use std::{
 
 const PRELUDE: &str = include_str!("prelude.lua");
 /// Functions of `sdk` and `bot` that load when a script first asks for one of them.
-const LIBRARIES: [(&str, &str); 7] = [
+const LIBRARIES: [(&str, &str); 8] = [
     ("tools", include_str!("tools.lua")),
     ("jobs", include_str!("jobs.lua")),
     ("goods", include_str!("goods.lua")),
@@ -35,6 +36,7 @@ const LIBRARIES: [(&str, &str); 7] = [
     ("fight", include_str!("fight.lua")),
     ("craft", include_str!("craft.lua")),
     ("talk", include_str!("talk.lua")),
+    ("events", include_str!("events.lua")),
 ];
 /// The session, while a script runs.
 const SESSION: &str = "session";
@@ -78,6 +80,7 @@ pub struct Bot {
     /// The tick that something in the script waits for. Before it, there is nothing to run.
     wake: u64,
     pictures: Rc<RefCell<VecDeque<String>>>,
+    watch: Rc<RefCell<events::Watch>>,
     status: Status,
 }
 
@@ -172,6 +175,13 @@ impl Bot {
             }
             Ok(why)
         })?)?;
+        let watch: Rc<RefCell<events::Watch>> = Rc::default();
+        let w = watch.clone();
+        native.set("trouble", lua.create_function(move |_, (): ()| Ok(w.borrow().now.map_or((None, None), |(name, about)| (Some(name), Some(about)))))?)?;
+        let w = watch.clone();
+        native.set("ignore", lua.create_function(move |_, (name, about, ticks): (String, i64, u64)| { w.borrow_mut().ignore(name, about, ticks); Ok(()) })?)?;
+        let w = watch.clone();
+        native.set("watch", lua.create_function(move |_, on: bool| { w.borrow_mut().off = !on; Ok(()) })?)?;
         let output = Rc::new(output);
         let print = output.clone();
         native.set("print", lua.create_function(move |_, line: String| {
@@ -197,7 +207,7 @@ impl Bot {
         let handle = prelude.call((native, main))?;
         // Making all this leaves garbage behind.
         lua.gc_collect()?;
-        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, pictures, late, tick: 0, wake: 0, status: Status::Waiting })
+        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, pictures, watch, late, tick: 0, wake: 0, status: Status::Waiting })
     }
 
     /// Hands over a picture that the script asked for, as where it is or why there is none.
@@ -218,6 +228,7 @@ impl Bot {
                 return;
             }
             self.status = Status::Running;
+            session.hurry = true;
         }
         if self.status != Status::Running {
             return;
@@ -228,7 +239,8 @@ impl Bot {
             Event::Tick => {
                 self.tick += 1;
                 let mail = !self.inbox.borrow().is_empty();
-                if self.tick < self.wake && !mail {
+                let trouble = self.watch.borrow_mut().look(session.game(), self.tick);
+                if self.tick < self.wake && !mail && !trouble {
                     return;
                 }
                 self.call(session, ("tick", self.tick, mail))

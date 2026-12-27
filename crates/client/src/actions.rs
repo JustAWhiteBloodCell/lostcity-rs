@@ -103,7 +103,7 @@ impl Session {
     }
 
     fn approach(&mut self, tile: (i32, i32), goal: Goal) -> bool {
-        self.walk(MOVE_OPCLICK, tile, goal, false, false)
+        self.walk(MOVE_OPCLICK, tile, goal, false, self.hurry)
     }
 
     /// Writes an interaction: opcode, what it is with, and what is used on it.

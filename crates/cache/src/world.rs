@@ -21,6 +21,12 @@ const ORDER: [usize; 8] = [0, 2, 4, 6, 1, 3, 5, 7];
 /// Doors that only open from one side, and lead into a trap from the other.
 const ONE_WAY: [(u8, i32, i32); 5] = [(0, 3108, 3353), (0, 3109, 3353), (0, 2924, 9654), (0, 2927, 9649), (0, 2931, 9640)];
 
+/// Doors of the maze that a random event takes one to, by their id: those with `true` only let through
+/// from the tile they are on, the others only onto it.
+const MAZE_DOORS: [(u16, bool); 4] = [(3629, true), (3630, false), (3631, false), (3632, true)];
+/// The walls of that maze offer to be opened too, but never do.
+const MAZE_WALL: u16 = 3626;
+
 /// A tile of the world: level, x and z.
 pub type Tile = (u8, i32, i32);
 
@@ -56,6 +62,16 @@ pub fn is_door(kind: &LocType, shape: u8) -> bool {
     matches!(shape, 0..=3 | 9) && kind.blockwalk && kind.op.iter().flatten().any(|o| o.eq_ignore_ascii_case("open"))
 }
 
+/// Whether a loc is one, going by its id too.
+pub fn opens(id: u16, kind: &LocType, shape: u8) -> bool {
+    id != MAZE_WALL && is_door(kind, shape)
+}
+
+/// Where a straight wall is: between its tile and the one in this direction.
+pub fn beyond_wall(angle: u8) -> (i32, i32) {
+    [(-1, 0), (0, 1), (1, 0), (0, -1)][angle as usize & 3]
+}
+
 /// Cuts a square out of the middle of a build area.
 fn cut(steps: &Steps) -> Bits {
     std::array::from_fn(|dir| std::array::from_fn(|x| (steps.column(dir, x + MARGIN) >> MARGIN) as u64))
@@ -81,7 +97,7 @@ impl WorldMap {
     /// Builds everything, which takes a moment. `files` gives inflated map files.
     pub fn build(index: &FileIndex, files: &HashMap<u16, Arc<[u8]>>, types: &[LocType]) -> Self {
         let mut world = WorldMap { index: vec![0; LEVELS << 16].into(), squares: Vec::new(), doors: HashSet::new() };
-        let mut empty: Vec<Arc<Bits>> = Vec::new();
+        let (mut empty, mut one_way) = (Vec::new(), Vec::new());
         for &(id, _) in index.map_squares() {
             let (x, z) = ((id >> 8) as i32, (id & 0xff) as i32);
             let centre = (x * 8 + 4, z * 8 + 4);
@@ -91,13 +107,25 @@ impl WorldMap {
             });
             let scene = Scene::build(centre, sources.collect(), types);
             world.add(&scene, (x, z), types, &mut empty);
+            let inside = |v: u8| (MARGIN..MARGIN + SQUARE).contains(&(v as usize));
+            for l in scene.locs().iter().filter(|l| inside(l.x) && inside(l.z)) {
+                if let Some((_, out)) = MAZE_DOORS.iter().find(|(id, _)| *id == l.id) {
+                    let (tile, (dx, dz)) = ((l.level, scene.base.0 + l.x as i32, scene.base.1 + l.z as i32), beyond_wall(l.angle));
+                    let other = (tile.0, tile.1 + dx, tile.2 + dz);
+                    one_way.push(if *out { (other, tile) } else { (tile, other) });
+                }
+            }
         }
         world.connect();
+        // After connecting: a region may be left and entered by different doors.
+        for (from, to) in one_way {
+            world.forbid(from, to);
+        }
         world
     }
 
     fn add(&mut self, scene: &Scene, (x, z): (i32, i32), types: &[LocType], empty: &mut Vec<Arc<Bits>>) {
-        let kind = |l: &Loc| types.get(l.id as usize).filter(|k| is_door(k, l.shape));
+        let kind = |l: &Loc| types.get(l.id as usize).filter(|k| opens(l.id, k, l.shape));
         let place = |l: &Loc| (l.level, scene.base.0 + l.x as i32, scene.base.1 + l.z as i32);
         for (level, map) in scene.collision.iter().enumerate() {
             let doors: Vec<_> = scene.locs().iter().filter(|l| l.level as usize == level && !ONE_WAY.contains(&place(l))).filter_map(|l| Some((l, kind(l)?))).collect();
@@ -122,6 +150,16 @@ impl WorldMap {
             });
             self.squares.push(Square { shut: (open != shut).then(|| Box::new(shut)), open: shared, region: vec![0; SQUARE * SQUARE].into() });
             self.index[level << 16 | (x as usize) << 8 | z as usize] = self.squares.len() as u16;
+        }
+    }
+
+    /// Takes away the step between two tiles side by side, and those that cross it at an angle.
+    fn forbid(&mut self, (level, x, z): Tile, (_, tx, tz): Tile) {
+        let (dx, dz) = (tx - x, tz - z);
+        for (fx, fz, dx, dz) in [(x, z, dx, dz), (x, z, dx + dz, dz + dx), (x, z, dx - dz, dz - dx), (x + dz, z + dx, dx - dz, dz - dx), (x - dz, z - dx, dx + dz, dz + dx)] {
+            if let (Some((square, column, bit)), Some(dir)) = (self.find((level, fx, fz)), OFFSETS.iter().position(|o| *o == (dx, dz))) {
+                Arc::make_mut(&mut self.squares[square].open)[dir][column] &= !(1 << bit);
+            }
         }
     }
 
@@ -358,6 +396,16 @@ mod tests {
                 assert!(can(ax, az, dir));
             }
         }
+    }
+
+    #[test]
+    fn one_way_doors_open_from_one_side() {
+        let mut world = world(true);
+        let (west, east) = ((0, 663, 674), (0, 664, 674));
+        world.forbid(east, west);
+        let (one, other) = ((0, 655, 675), (0, 670, 675));
+        assert!(world.route(one, other, 0, &[]).is_some_and(|r| r.complete));
+        assert_eq!(world.route(other, one, 0, &[]), None);
     }
 
     #[test]

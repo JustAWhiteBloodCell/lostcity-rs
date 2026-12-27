@@ -519,6 +519,22 @@ lazy(sdk, "sdk.")
 -- The numbers of spells, by their names.
 setmetatable(_G, { __index = function(_, name) if name == "Spells" then bring("fight") return rawget(_G, name) end end })
 
+-- Random events come before everything else: while one is seen to, all other tasks stand still.
+-- `guard` is what does so.
+local guard, guarded, solver
+local random = {}
+-- `false` leaves them to the script. `lamp` is the skill to put the wish of a genie into, `false` to keep
+-- the lamp. Kinds of events by name with `false` are left alone too.
+function sdk.setRandomEvents(options)
+    random = type(options) == "table" and options or {}
+    passed.random = random
+    native.watch(options ~= false)
+    return sent(true, options == false and "Left to the script" or "Seen to")
+end
+-- The name of the one that is going on.
+function sdk.getRandomEvent() return guarded or native.trouble() or nil end
+passed.random = random
+
 local program = main and spawn(main)
 local function run(task)
     local args = task.args
@@ -540,6 +556,33 @@ local function start(event, ...)
     for _, f in ipairs(handlers[event] or {}) do spawn(f, ...) end
 end
 
+-- Sees to random events. Returns whether one is keeping everything else waiting.
+local function attend()
+    if not guard then
+        local name, about = native.trouble()
+        if not name then return false end
+        if random[name] == false then native.ignore(name, about, 100) return false end
+        if not solver then bring("events") solver = passed.tools.solver end
+        -- Some can wait for whatever the script has open.
+        if not solver.ready(name, about) then return false end
+        guarded = name
+        guard = { thread = coroutine.create(function()
+            local since = tick
+            local ok, result = xpcall(solver.solve, traced, name, about)
+            if not ok then result = sent(false, result, "error") native.ignore(name, about, 100) end
+            if result then
+                result.event, result.ticks = result.event or name, tick - since
+                start("random", result)
+            end
+        end) }
+    end
+    local ok, why = coroutine.resume(guard.thread)
+    if native.late() then ok, why = false, "ran for too long" end
+    guard.wake = ok and math.type(why) == "integer" and why or 0
+    if not ok or coroutine.status(guard.thread) == "dead" then guard, guarded = nil, nil end
+    return guard ~= nil
+end
+
 -- Called with whatever happens at which tick. Returns whether there is more to do, and when.
 return function(event, now, value, more)
     tick = now
@@ -551,6 +594,7 @@ return function(event, now, value, more)
             if #inbox > 1000 then table.remove(inbox, 1) end
             start("mail", mail)
         end
+        if attend() then return true, guard.wake end
         local list = tasks
         tasks = {}
         for _, task in ipairs(list) do
@@ -565,7 +609,7 @@ return function(event, now, value, more)
         end)
         tasks[#tasks].eval = value
     elseif event == "stop" then
-        tasks, handlers = {}, {}
+        tasks, handlers, guard, guarded = {}, {}, nil, nil
     elseif event == "chat" then
         heard = heard + 1
         -- Comes ahead of the tick that it belongs to, in which scripts can see it first.
@@ -580,7 +624,7 @@ return function(event, now, value, more)
     else
         start(event, value)
     end
-    local wake = math.maxinteger
+    local wake = guard and guard.wake or math.maxinteger
     for _, task in ipairs(tasks) do wake = math.min(wake, task.wake or 0) end
     return program == nil or not program.isDone(), wake
 end

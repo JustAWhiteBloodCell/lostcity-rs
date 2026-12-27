@@ -1,0 +1,58 @@
+// Random events that come with skills, on demand. harness/world.sh puts this into the private world.
+// The place of a fishing spot is counted from where the player is.
+[debugproc,skill_event](int $event, int $east, int $north)
+if (p_finduid(uid) = false) {
+    @please_finish;
+    return;
+}
+def_int $x = -2;
+def_int $z = -2;
+switch_int ($event) {
+    case 1 : ~macro_event_dryad_spawn;
+    case 2 : ~macro_event_rock_golem_spawn;
+    case 3 : ~macro_event_watchman_spawn;
+    case 4 : ~macro_event_shade_spawn;
+    case 5 : ~macro_event_zombie_spawn;
+    case 6 : ~macro_event_river_troll_spawn;
+    case 7 : ~macro_event_lost_axe_spawn;
+    case 8 : ~macro_event_lost_pickaxe_spawn;
+    case 9, 10 :
+        // The tree or rock next to the player.
+        while ($x < 2) {
+            $z = -2;
+            while ($z < 2) {
+                loc_findallzone(movecoord(coord, multiply($x, 4), 0, multiply($z, 4)));
+                while (loc_findnext = true) {
+                    if (distance(loc_coord, coord) <= 2) {
+                        if ($event = 9 & loc_param(ent) ! null) {
+                            ~macro_event_ent_spawn;
+                            return;
+                        }
+                        if ($event = 10 & distance(loc_coord, coord) = 1 & loc_param(macro_gas) ! null) {
+                            ~macro_event_gas_spawn;
+                            return;
+                        }
+                    }
+                }
+                $z = add($z, 1);
+            }
+            $x = add($x, 1);
+        }
+        mes("Nothing to spoil here.");
+    case 11, 12 :
+        npc_findallany(movecoord(coord, $east, 0, $north), 0, 0);
+        while (npc_findnext = true) {
+            if (npc_param(whirlpool) ! null) {
+                if ($event = 12) {
+                    ~macro_event_whirlpool_spawn;
+                } else {
+                    ~macro_event_bigfish_spawn(net);
+                }
+                return;
+            }
+        }
+        mes("Nothing to spoil here.");
+    case 13 :
+        loc_add(map_findsquare(coord, 1, 1, ^map_findsquare_lineofwalk), macro_maze_chest, 0, centrepiece_straight, 100);
+        ~macro_event_macro_gas_chest;
+}

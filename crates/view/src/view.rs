@@ -218,6 +218,7 @@ impl View {
         let models = self.models.assets.added();
         // What just ended shows for the last time in the frame before.
         let busy = self.is_busy();
+        session.hurry = self.control;
         self.animate(session, elapsed);
         self.pass(session, elapsed);
 

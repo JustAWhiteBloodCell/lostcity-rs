@@ -105,6 +105,7 @@ end)
 | `inventory` | the component | the items in it changed |
 | `interfaces` | nothing | something opened or closed |
 | `scene` | nothing | new surroundings loaded |
+| `random` | a result with `event` and `ticks` | a random event is over |
 
 A script ends when its main part does, even if something still runs on the side.
 
@@ -235,9 +236,47 @@ The habits behind it:
    lost way, the next round just decides anew.
 2. **Always wait somewhere.** Every way through the loop has a `bot` job or `sdk.waitForTicks`.
 3. **Mind failures.** If a step fails again and again, do something else, such as walking away.
-4. **Take care of company.** Now and then someone turns up who wants to be talked to. Left alone, they
-   send the character to some far place or worse. The loop above answers them. `bot.walkTo` finds the way
-   back, cellars and upper floors included.
+4. **Leave the uninvited to the bot.** [Random events](#random-events) are seen to without the script. But
+   whatever happened, `bot.walkTo` finds the way back, cellars and upper floors included.
+
+## Random events
+
+Now and then the game sends someone to see whether anybody is at home: a genie who wants to be talked to,
+a tree that is none, a mime to copy. Those who do not react lose their tools, are taken far away or die.
+
+**Scripts need not care.** Every bot sees to random events by itself. While it does, the script and all
+that runs on its side stand still, and they go on from the same place afterwards. A job that was under way
+may fail then, as with anything else that comes between: just try again.
+
+| Event | What the bot does |
+|---|---|
+| `genie`, `old man`, `dwarf` | talks to them, and takes what they give |
+| `lamp` | wishes for experience in the highest skill, or the one you choose |
+| `box` | answers its questions until all are open |
+| `plant` | waits until it is ripe, and picks the fruit |
+| `mime` | copies what the mime does until let go |
+| `maze` | finds the way to the shrine in the middle |
+| `guardian` | runs from whatever attacks (a swarm, troll, golem, zombie, shade, watchman, tree spirit or the plant), waits until it is gone and comes back |
+| `ent`, `gas rock`, `whirlpool` | lets go of what only looks like a tree, rock or fishing spot, before it breaks a tool |
+| `gas chest` | gets out of the gas |
+| `big fish` | fetches the net or rod that it threw away |
+| `lost head` | fetches the head of an axe or pickaxe and puts it back on |
+
+The first six wait up to 40 ticks for you to close the bank or whatever else is open. What only looks like
+a tree, rock, chest or fishing spot is never found by a search, so scripts do not go back to it. A full
+backpack is no trouble, but gifts then lie on the ground.
+
+```lua
+sdk.setRandomEvents({ lamp = "Mining" })                -- wishes go to mining
+sdk.setRandomEvents({ lamp = false, maze = false })     -- keeps lamps, and leaves the maze to the script
+sdk.setRandomEvents(false)                              -- leaves everything to the script
+
+on("random", function(result)                           -- hears how each one ended
+    print(result.event, result.success, result.message)
+end)
+```
+
+`scripts/random.lua` brings about every one of them on a private world, and counts how many ended well.
 
 ## Recipes
 
@@ -644,6 +683,15 @@ with a smaller `made`. All fail with `level_too_low`, or `refused` for what else
 | `sdk.onStateUpdate(f)` | calls `f(state)` every tick. Returns a function that ends it |
 | `spawn(f, ...)` | runs `f` on the side: `{ cancel(), isDone() }` |
 | `on(event, f)` | see [How scripts run](#how-scripts-run) |
+
+### Random events
+
+See [above](#random-events).
+
+| | |
+|---|---|
+| `sdk.setRandomEvents(options)` | `false` leaves them to the script, `true` does not. In a table, `lamp` is a skill for wishes or `false`, and other events by name with `false` are left alone |
+| `sdk.getRandomEvent()` | the name of the one going on, or nil |
 
 ### Other bots
 

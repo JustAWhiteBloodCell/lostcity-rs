@@ -19,6 +19,13 @@ start)
  "node":{"port":$GAME,"debug":true,"production":false,"maxConnected":2000,"rateLimitAddressLogin":0,"rateLimitDeviceLogin":0},
  "build":{"liveReload":false,"verify":false,"verifyFolder":false,"verifyPack":false,"srcDir":"../content"}}
 J
+    # A command of our own, for which the scripts have to be compiled again.
+    ours=content/scripts/_test/scripts/cheats/skill_event.rs2
+    if ! cmp -s ../harness/skill_event.rs2 "$ours" || [ ! -f .packed ] || [ "$ours" -nt .packed ]; then
+        cp ../harness/skill_event.rs2 "$ours"
+        (cd engine && node --import tsx tools/pack/Build.ts) > pack.log 2>&1 || { tail -20 pack.log; exit 1; }
+        touch .packed
+    fi
     cd engine
     NODE_OPTIONS=--max-old-space-size=1800 setsid nohup node --import tsx src/app.ts > "$LOG" 2>&1 < /dev/null &
     echo $! > "$PID"

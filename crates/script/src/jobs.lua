@@ -10,6 +10,9 @@ end
 
 -- Something is over: the server said no, or a dialogue wants to know more.
 local function open(x, z, id, op, steps)
+    -- What was said before is not about this.
+    bot.dismissBlockingUI()
+    if native.isTalking() then native.close() end
     local since = sdk.getTick()
     if not native.useLoc(x, z, id, { "op", op }) then return "gone" end
     return til((steps + 6) * TICK, function()

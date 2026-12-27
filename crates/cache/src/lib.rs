@@ -12,7 +12,7 @@ pub use assets::{Archives, Assets, SceneLookup};
 pub use collision::{CollisionMap, Ground, SIZE, Steps, Variants};
 pub use index::{Archive, FileIndex, MapSquareFiles, unpack_file};
 pub use scene::{Layer, Loc, MapSource, Scene};
-pub use world::{Route, Tile, WorldMap, is_door};
+pub use world::{Route, Tile, WorldMap, beyond_wall, is_door, opens};
 
 /// Why game data could not be decoded.
 #[derive(Debug)]

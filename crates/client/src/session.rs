@@ -93,6 +93,8 @@ struct Header {
 }
 
 pub struct Session {
+    /// Whether to run to what is used, as with the control key held.
+    pub hurry: bool,
     pub(crate) assets: Arc<Assets>,
     credentials: Credentials,
     pub(crate) options: Options,
@@ -120,6 +122,7 @@ impl Session {
     /// Starts logging in: the first bytes to send are ready in [`Session::output`].
     pub fn new(assets: Arc<Assets>, credentials: Credentials, options: Options) -> Self {
         let mut session = Session {
+            hurry: false,
             game: Watched::new(Game::new(&assets)),
             assets,
             credentials,
