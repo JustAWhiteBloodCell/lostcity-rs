@@ -394,3 +394,98 @@ impl Session {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lc_cache::Archives;
+    use std::{fs, path::Path};
+
+    fn assets() -> Option<Arc<Assets>> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.harness/engine/data/pack/client");
+        let get = |name| fs::read(dir.join(name)).map_err(|_| eprintln!("skipped: no {name} in {}", dir.display())).ok();
+        let archives = Archives { checksums: [0; 9], config: get("config")?, interface: get("interface")?, versionlist: get("versionlist")? };
+        Some(Arc::new(Assets::new(archives).unwrap()))
+    }
+
+    fn in_game(assets: &Arc<Assets>, animate: bool) -> Session {
+        let credentials = Credentials { username: "test".into(), password: "test".into() };
+        let mut session = Session::new(assets.clone(), credentials, Options { animate, ..Options::default() });
+        session.enter(0);
+        session
+    }
+
+    #[test]
+    fn packets_may_arrive_in_pieces() {
+        let Some(assets) = assets() else { return };
+        // Run energy, a message, and a varp, without a cipher.
+        let stream = [195, 42, 196, 6, b'H', b'e', b'l', b'l', b'o', 10, 97, 0, 5, 0, 1, 0, 0];
+        for size in 1..=stream.len() {
+            let mut session = in_game(&assets, false);
+            for piece in stream.chunks(size) {
+                session.receive(piece, 0);
+            }
+            assert_eq!(session.status(), &Status::InGame);
+            assert_eq!((session.game.run_energy, session.game.messages[0].text.as_str(), session.game.varps[5]), (42, "Hello", 65536));
+            assert_eq!((session.traffic.packets_in, session.traffic.leftovers, session.input.len()), (3, 0, 0));
+        }
+    }
+
+    #[test]
+    fn nonsense_never_panics() {
+        let Some(assets) = assets() else { return };
+        let mut x = 0x9e37_79b9u32;
+        let mut random = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        let (mut packets, mut failures) = (0, 0);
+        for round in 0..400 {
+            let mut session = in_game(&assets, round % 4 == 0);
+            let mut now = 0;
+            for _ in 0..200 {
+                let opcode = loop {
+                    let opcode = random() as u8;
+                    // Without an unknown opcode or a logout, a session gets much further.
+                    if SIZES[opcode as usize] != 0 && opcode != crate::prot::server::LOGOUT {
+                        break opcode;
+                    }
+                };
+                let mut packet = vec![opcode];
+                let size = match SIZES[opcode as usize] {
+                    -1 => {
+                        let n = random() as u8 % 60;
+                        packet.push(n);
+                        n as usize
+                    }
+                    -2 => {
+                        let n = (random() % 300) as u16;
+                        packet.extend(n.to_be_bytes());
+                        n as usize
+                    }
+                    n => n as usize,
+                };
+                // Mostly small numbers, since those get past more checks.
+                let small = random() % 3 > 0;
+                packet.extend((0..size).map(|_| if small && random() % 4 > 0 { random() as u8 % 8 } else { random() as u8 }));
+                now += random() as u64 % 700;
+                session.receive(&packet, now);
+                session.tick(now);
+                if random() % 8 == 0 {
+                    session.game.awaiting_players = false;
+                    for file in session.load_scene() {
+                        assets.add_map(file, None).unwrap();
+                    }
+                    session.walk_to(random() as i32 % 13000, random() as i32 % 13000, false);
+                }
+                // Carry on after an error, to test whatever state it left behind.
+                failures += !session.is_in_game() as u32;
+                session.status = Status::InGame;
+            }
+            packets += session.traffic.packets_in;
+        }
+        assert!(packets == 80_000 && failures > 0);
+    }
+}
