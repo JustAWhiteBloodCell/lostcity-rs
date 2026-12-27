@@ -1,15 +1,9 @@
 //! A server for the Model Context Protocol: JSON-RPC messages, one per line, on standard input and
 //! output. It lets agents play, and work on scripts while these run.
 
-use crate::{
-    Result,
-    fleet::Fleet,
-    shot::{Studio, png},
-};
-
+use crate::{Result, fleet::Fleet};
 use lc_net::{Driver, Files, SessionId, World};
 use lc_script::{Output, Status};
-use lc_view::{HEIGHT, WIDTH};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -37,10 +31,6 @@ struct Pending {
 
 struct Desk {
     fleet: Fleet,
-    world: World,
-    files: Files,
-    /// Draws the game. Made for the first picture.
-    studios: HashMap<SessionId, Studio>,
     logs: HashMap<SessionId, VecDeque<String>>,
     pending: HashMap<SessionId, Vec<Pending>>,
     /// Numbers for pieces of code.
@@ -165,7 +155,10 @@ impl Desk {
                 }
                 Ok(Some(text("stopped")))
             }
-            "screenshot" => self.picture(id).map(Some),
+            "screenshot" => {
+                let data = base64(&self.fleet.picture(id)?);
+                Ok(Some(json!([{ "type": "image", "mimeType": "image/png", "data": data }])))
+            }
             _ => {
                 self.dismiss(id, "the bot was stopped")?;
                 Ok(Some(text(format!("{name} is logged out"))))
@@ -187,27 +180,10 @@ impl Desk {
         if lines.is_empty() { "no bots".into() } else { lines.join("\n") }
     }
 
-    fn picture(&mut self, id: SessionId) -> Result<Value> {
-        let assets = self.fleet.driver.assets().clone();
-        if !self.studios.contains_key(&id) {
-            self.studios.insert(id, Studio::new(&self.world, &self.files, &self.fleet.driver)?);
-        }
-        // Only what is drawn needs to be animated.
-        self.fleet.driver.animate(id, true);
-        self.fleet.turn(Duration::from_millis(50))?;
-        let pixels = match (self.studios.get_mut(&id), self.fleet.driver.session_mut(id).filter(|s| s.is_in_game())) {
-            (Some(studio), Some(session)) => studio.draw(&assets, |v| v.draw(session).to_vec()),
-            _ => Err("not in the game".into()),
-        };
-        self.fleet.driver.animate(id, false);
-        Ok(json!([{ "type": "image", "mimeType": "image/png", "data": base64(&png(WIDTH, HEIGHT, &pixels?)) }]))
-    }
-
     fn dismiss(&mut self, id: SessionId, why: &str) -> Result {
         for p in self.pending.remove(&id).unwrap_or_default() {
             answer(&p.request, Err(why.to_owned()))?;
         }
-        self.studios.remove(&id);
         self.logs.remove(&id);
         self.fleet.log_out(&[id])
     }
@@ -218,7 +194,7 @@ impl Desk {
         ids.extend(self.pending.iter().filter(|(_, p)| !p.is_empty()).map(|(&id, _)| id));
         ids.sort_unstable();
         ids.dedup();
-        let mut lost = Vec::new();
+        let (mut lost, mut posing) = (Vec::new(), Vec::new());
         for id in ids {
             let Some(member) = self.fleet.members.get(&id) else { continue };
             let pending = self.pending.entry(id).or_default();
@@ -226,6 +202,7 @@ impl Desk {
             while let Some(output) = member.hear() {
                 match output {
                     Output::Print(line) => log.push_back(line),
+                    Output::Picture => posing.push(id),
                     Output::Result(code, result) => match pending.iter().position(|p| p.code == Some(code)) {
                         Some(i) => {
                             let shown = result.map(|r| text(if r.is_empty() { "(no result)".into() } else { r }));
@@ -258,6 +235,7 @@ impl Desk {
             };
             lost.extend(why.map(|why| (id, why)));
         }
+        posing.into_iter().for_each(|id| self.fleet.deliver_picture(id));
         for (id, why) in lost {
             self.dismiss(id, &why)?;
         }
@@ -293,10 +271,7 @@ fn listen() -> Result<Receiver<String>> {
 pub fn run(world: &World, files: &Files, driver: Driver) -> Result {
     let lines = listen()?;
     let mut desk = Desk {
-        fleet: Fleet::new(driver),
-        world: world.clone(),
-        files: files.clone(),
-        studios: HashMap::new(),
+        fleet: Fleet::new(world, files, driver),
         logs: HashMap::new(),
         pending: HashMap::new(),
         count: 0,

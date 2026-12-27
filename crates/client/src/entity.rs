@@ -237,7 +237,8 @@ impl Entity {
         }
     }
 
-    pub(crate) fn hit(&mut self, r: &mut Reader, now: i64) {
+    /// Returns the damage and what health is left.
+    pub(crate) fn hit(&mut self, r: &mut Reader, now: i64) -> (u8, u8) {
         let (damage, kind) = (r.g1() as u8, r.g1() as u8);
         if let Some(slot) = self.motion.as_mut().and_then(|m| m.hits.iter_mut().find(|h| h.until <= now)) {
             *slot = Hit { damage, kind, until: now + 70 };
@@ -245,6 +246,7 @@ impl Entity {
         self.combat_until = now + 300;
         self.health = r.g1() as u8;
         self.total_health = r.g1() as u8;
+        (damage, self.health)
     }
 
     /// The animation that is playing, even in a session that doesn't animate.

@@ -19,14 +19,23 @@ use mlua::{ChunkMode, Function, HookTriggers, IntoLuaMulti, Lua, LuaOptions, Std
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
 const PRELUDE: &str = include_str!("prelude.lua");
-const JOBS: &str = include_str!("jobs.lua");
-const GOODS: &str = include_str!("goods.lua");
+/// Functions of `sdk` and `bot` that load when a script first asks for one of them.
+const LIBRARIES: [(&str, &str); 7] = [
+    ("tools", include_str!("tools.lua")),
+    ("jobs", include_str!("jobs.lua")),
+    ("goods", include_str!("goods.lua")),
+    ("trade", include_str!("trade.lua")),
+    ("fight", include_str!("fight.lua")),
+    ("craft", include_str!("craft.lua")),
+    ("talk", include_str!("talk.lua")),
+];
 /// The session, while a script runs.
 const SESSION: &str = "session";
 /// How long a script may run before it waits. Others wait for it.
@@ -49,6 +58,8 @@ pub enum Output {
     Print(String),
     /// How code given to [`Bot::eval`] ended: its number, and what it returned or what went wrong.
     Result(u64, Result<String, String>),
+    /// The script wants a picture of the screen. Answer with [`Bot::picture`].
+    Picture,
 }
 
 /// A script that plays one session.
@@ -66,6 +77,7 @@ pub struct Bot {
     tick: u64,
     /// The tick that something in the script waits for. Before it, there is nothing to run.
     wake: u64,
+    pictures: Rc<RefCell<VecDeque<String>>>,
     status: Status,
 }
 
@@ -84,13 +96,30 @@ fn message_type(kind: MessageKind) -> u8 {
     }
 }
 
+/// Whether a line of a trace is about code from here.
+fn is_own(place: &str) -> bool {
+    place.split_once(':').is_some_and(|(file, _)| file == "?" || file == "prelude" || LIBRARIES.iter().any(|(name, _)| *name == file))
+}
+
 /// Leaves out how the error got from Lua to here, which is of no use to who wrote the script.
 fn tidy(error: &str) -> String {
     const TRACE: &str = "\nstack traceback:";
     let error = error.trim_start_matches("runtime error: ").trim_start_matches("?:-1: ");
     let end = error.find(TRACE).and_then(|first| Some(first + TRACE.len() + error[first + TRACE.len()..].find(TRACE)?));
     let kept = &error[..end.unwrap_or(error.len())];
-    kept.lines().filter(|l| !["\tprelude:", "\tjobs:", "\t?:"].iter().any(|own| l.starts_with(own)) && !l.starts_with("\t[C]: in")).collect::<Vec<_>>().join("\n")
+    kept.lines().filter(|l| !l.strip_prefix('\t').is_some_and(is_own) && !l.starts_with("\t[C]: in")).collect::<Vec<_>>().join("\n")
+}
+
+/// What a source defines at the start of lines, such as `sdk.isBankOpen`.
+fn defined(source: &str) -> impl Iterator<Item = &str> {
+    let places = source.lines().map(|l| l.strip_prefix("function ").unwrap_or(l)).filter(|l| ["sdk.", "bot.", "bots."].iter().any(|p| l.starts_with(p)));
+    places.flat_map(|l| l.split(['=', '(']).next().unwrap_or_default().split(',').map(str::trim))
+}
+
+/// The library that has a function.
+fn library_of(name: &str) -> Option<&'static str> {
+    static HOLDERS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| LIBRARIES.iter().flat_map(|(library, source)| defined(source).map(|n| (n, *library))).collect());
+    HOLDERS.get(name).copied()
 }
 
 impl Bot {
@@ -149,21 +178,31 @@ impl Bot {
             print(Output::Print(line));
             Ok(())
         })?)?;
+        let (picture, pictures) = (output.clone(), Rc::new(RefCell::new(VecDeque::new())));
+        native.set("askPicture", lua.create_function(move |_, (): ()| { picture(Output::Picture); Ok(()) })?)?;
+        let ready = pictures.clone();
+        native.set("picture", lua.create_function(move |_, (): ()| Ok(ready.borrow_mut().pop_front()))?)?;
         native.set("result", lua.create_function(move |_, (id, ok, text): (u64, bool, String)| {
             output(Output::Result(id, if ok { Ok(text) } else { Err(text) }));
             Ok(())
         })?)?;
         let main = script.map(|(file, source)| lua.load(source).set_name(format!("@{file}")).set_mode(ChunkMode::Text).into_function()).transpose()?;
         let prelude = shared.chunk(&lua, "prelude", PRELUDE)?;
-        let library = shared.clone();
-        native.set("library", lua.create_function(move |lua, name: String| match name.as_str() {
-            "jobs" => library.chunk(lua, "jobs", JOBS),
-            _ => library.chunk(lua, "goods", GOODS),
+        native.set("holder", lua.create_function(|_, name: String| Ok(library_of(&name)))?)?;
+        let libraries = shared.clone();
+        native.set("library", lua.create_function(move |lua, name: String| {
+            let (name, source) = LIBRARIES.iter().find(|(n, _)| *n == name).ok_or_else(|| mlua::Error::runtime("no such library"))?;
+            libraries.chunk(lua, name, source)
         })?)?;
         let handle = prelude.call((native, main))?;
         // Making all this leaves garbage behind.
         lua.gc_collect()?;
-        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, late, tick: 0, wake: 0, status: Status::Waiting })
+        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, pictures, late, tick: 0, wake: 0, status: Status::Waiting })
+    }
+
+    /// Hands over a picture that the script asked for, as where it is or why there is none.
+    pub fn picture(&self, at: String) {
+        self.pictures.borrow_mut().push_back(at);
     }
 
     pub fn status(&self) -> &Status {

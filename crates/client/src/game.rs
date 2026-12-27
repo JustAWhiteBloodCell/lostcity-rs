@@ -1,4 +1,4 @@
-use crate::{Appearance, Npc, Player, Ui};
+use crate::{Target, Appearance, Npc, Player, Ui};
 use crate::event::Message;
 use lc_cache::{Assets, CollisionMap, Layer, Loc, SIZE, Scene, config::{Configs, LocType}};
 use std::{
@@ -151,8 +151,49 @@ pub struct Welcome {
     pub members_elsewhere: bool,
 }
 
+/// Damage that someone took. Whoever has no target here is the player.
+#[derive(Debug, Clone, Copy)]
+pub struct Blow {
+    pub tick: u64,
+    pub from: Option<Target>,
+    pub to: Option<Target>,
+    pub damage: u8,
+    pub health: u8,
+}
+
+/// What happened to the player, for those who only look now and then. Times are in ticks of `ticks`.
+#[derive(Debug, Clone, Default)]
+pub struct Record {
+    /// Ticks since the session began.
+    pub ticks: u64,
+    pub deaths: u32,
+    pub respawns: u32,
+    pub died: Option<u64>,
+    /// How often the server stopped a walk, and how often it did so while the player stood still, which
+    /// is how it refuses things.
+    pub stops: (u32, Option<u64>),
+    pub refusals: (u32, Option<u64>),
+    pub(crate) tile: (i32, i32),
+    pub(crate) moved: bool,
+    /// Only kept once someone asked for it.
+    pub blows: Option<VecDeque<Blow>>,
+}
+
+impl Record {
+    pub(crate) fn blow(&mut self, from: Option<Target>, to: Option<Target>, (damage, health): (u8, u8)) {
+        let tick = self.ticks;
+        if let Some(blows) = &mut self.blows {
+            if blows.len() == 50 {
+                blows.pop_front();
+            }
+            blows.push_back(Blow { tick, from, to, damage, health });
+        }
+    }
+}
+
 /// Everything the server has told one player.
 pub struct Game {
+    pub record: Record,
     pub me: Player,
     /// Players and NPCs in view, in the server's order.
     pub players: Vec<Box<Player>>,
@@ -214,6 +255,7 @@ impl Game {
     pub(crate) fn new(assets: &Assets) -> Self {
         let varps = vec![0; assets.config.varps.len()].into_boxed_slice();
         Game {
+            record: Record::default(),
             me: Player::default(),
             players: Vec::new(),
             npcs: Vec::new(),

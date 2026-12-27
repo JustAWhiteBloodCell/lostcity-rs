@@ -49,6 +49,22 @@ impl Session {
         Design { female, parts: std::array::from_fn(|i| first(i as i32 + if female { 7 } else { 0 })), colours: [0; 5] }
     }
 
+    /// One that is made up, the same for the same number.
+    pub fn random_design(&self, female: bool, mut seed: u32) -> Design {
+        let mut roll = |count: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as usize % count.max(1)
+        };
+        let mut design = self.default_design(female);
+        for (i, part) in design.parts.iter_mut().enumerate() {
+            let kind = i as i32 + if female { 7 } else { 0 };
+            let fits: Vec<_> = self.assets.config.idks.iter().enumerate().filter(|(_, k)| !k.disable && k.part == kind).map(|(n, _)| n as u8).collect();
+            *part = fits.get(roll(fits.len())).copied().unwrap_or(*part);
+        }
+        design.colours = COLOURS.map(|count| roll(count as usize) as u8);
+        design
+    }
+
     pub fn save_design(&mut self, design: &Design) {
         self.out.op(IDK_SAVEDESIGN);
         self.out.p1(design.female as i32);
@@ -255,6 +271,25 @@ impl Session {
         let Some(root) = self.game.ui.chat else { return Vec::new() };
         let inside = self.assets.interfaces.iter().filter(|(_, c)| c.layer == root);
         inside.filter_map(|(id, c)| Some((id, c.button, self.text(id)?))).filter(|t| !t.2.is_empty()).collect()
+    }
+
+    /// The buttons that show in an interface, with their text.
+    pub fn buttons(&self, root: u16) -> Vec<(u16, &str)> {
+        let mut found = Vec::new();
+        self.collect_buttons(root, 0, &mut found);
+        found
+    }
+
+    fn collect_buttons<'a>(&'a self, id: u16, depth: u8, found: &mut Vec<(u16, &'a str)>) {
+        let Some(c) = self.assets.interfaces.get(id) else { return };
+        let hidden = self.game.ui.overrides.get(&id).and_then(|o| o.hide).unwrap_or(matches!(c.kind, Kind::Layer { hide: true, .. }));
+        if hidden || depth > 8 {
+            return;
+        }
+        if !matches!(c.button, Button::None | Button::Target) {
+            found.push((id, self.text(id).filter(|t| !t.is_empty()).unwrap_or(&c.button_text)));
+        }
+        c.children().iter().filter(|child| child.id != id).for_each(|child| self.collect_buttons(child.id, depth + 1, found));
     }
 
     /// Picks an answer in the open dialogue by its text. Returns false if it is not offered.

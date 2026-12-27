@@ -1,8 +1,8 @@
 //! Server packets.
 
 use crate::{
-    Appearance, Event, ExactMove, Friend, GroundItem, Hint, Item, LocChange, LocMotion, MapAnim, Message, MessageKind, ModelRef, Npc, Player, Projectile, Session,
-    Stat, Ui, Welcome,
+    Appearance, Entity, Event, ExactMove, Friend, GroundItem, Hint, Item, LocChange, LocMotion, MapAnim, Message, MessageKind, ModelRef, Npc, Player, Projectile, Session,
+    Stat, Target, Ui, Welcome,
     entity::Carried,
     game::{CameraTarget, level_for},
     prot::server::*,
@@ -92,20 +92,36 @@ impl Session {
                 let (component, c) = (r.g2(), r.g2());
                 g.ui.entry(component).colour = Some((c >> 10 & 31) << 19 | (c >> 5 & 31) << 11 | (c & 31) << 3);
             }
-            IF_SETHIDE => g.ui.entry(r.g2()).hide = Some(r.g1() == 1),
+            // What an assignment reads for its right side comes before what it reads for its left.
+            IF_SETHIDE => {
+                let component = r.g2();
+                g.ui.entry(component).hide = Some(r.g1() == 1);
+            }
             IF_SETOBJECT => {
                 let (component, object, zoom) = (r.g2(), id(r), r.g2());
                 g.ui.entry(component).model = Some(object.map_or(ModelRef::None, |id| ModelRef::Object { id, zoom }));
             }
-            IF_SETMODEL => g.ui.entry(r.g2()).model = Some(ModelRef::Model(r.g2() as u16)),
-            IF_SETNPCHEAD => g.ui.entry(r.g2()).model = Some(ModelRef::NpcHead(r.g2() as u16)),
+            IF_SETMODEL => {
+                let component = r.g2();
+                g.ui.entry(component).model = Some(ModelRef::Model(r.g2() as u16));
+            }
+            IF_SETNPCHEAD => {
+                let component = r.g2();
+                g.ui.entry(component).model = Some(ModelRef::NpcHead(r.g2() as u16));
+            }
             IF_SETPLAYERHEAD => g.ui.entry(r.g2()).model = Some(ModelRef::OwnHead),
-            IF_SETANIM => g.ui.entry(r.g2()).anim = Some(r.g2b()),
+            IF_SETANIM => {
+                let component = r.g2();
+                g.ui.entry(component).anim = Some(r.g2b());
+            }
             IF_SETTEXT => {
                 let component = r.g2();
                 g.ui.entry(component).text = Some(r.gstr().into());
             }
-            IF_SETPOSITION => g.ui.entry(r.g2()).position = Some((r.g2b(), r.g2b())),
+            IF_SETPOSITION => {
+                let component = r.g2();
+                g.ui.entry(component).position = Some((r.g2b(), r.g2b()));
+            }
             IF_SETSCROLLPOS => {
                 let (component, pos) = (r.g2(), r.g2());
                 if let Some(c) = self.assets.interfaces.get(component as usize)
@@ -168,6 +184,9 @@ impl Session {
             PLAYER_INFO => {
                 self.player_info(r)?;
                 self.game.awaiting_players = false;
+                let g = &mut *self.game;
+                let tile = g.me.entity.tile();
+                (g.record.ticks, g.record.moved, g.record.tile) = (g.record.ticks + 1, tile != g.record.tile, tile);
                 self.events.push_back(Event::Tick);
             }
             RESET_ANIMS => {
@@ -215,7 +234,12 @@ impl Session {
             UPDATE_STAT => {
                 let (stat, xp, level) = (r.g1() as u8, r.g4(), r.g1() as u8);
                 if let Some(s) = g.stats.get_mut(stat as usize) {
-                    *s = Stat { xp, level, base: level_for(xp) };
+                    let was = std::mem::replace(s, Stat { xp, level, base: level_for(xp) }).level;
+                    if stat == 3 && level == 0 {
+                        (g.record.deaths, g.record.died) = (g.record.deaths + 1, Some(g.record.ticks));
+                    } else if stat == 3 && was == 0 && g.record.deaths > g.record.respawns {
+                        g.record.respawns += 1;
+                    }
                     self.events.push_back(Event::Stat(stat));
                 }
             }
@@ -246,7 +270,14 @@ impl Session {
             SET_MULTIWAY => g.multi_combat = r.g1() == 1,
             MINIMAP_TOGGLE => g.minimap_state = r.g1() as u8,
             UPDATE_REBOOT_TIMER => g.reboot_at = Some(now + r.g2() as i64 * 30),
-            UNSET_MAP_FLAG => g.destination = None,
+            UNSET_MAP_FLAG => {
+                g.destination = None;
+                let now = Some(g.record.ticks);
+                g.record.stops = (g.record.stops.0 + 1, now);
+                if !g.record.moved {
+                    g.record.refusals = (g.record.refusals.0 + 1, now);
+                }
+            }
             LAST_LOGIN_INFO => {
                 let welcome = Welcome {
                     last_address: r.g4() as u32,
@@ -569,8 +600,9 @@ impl Session {
             }
             player.entity.say(text, 0, 0, now + 150);
         }
+        let (mut first, mut second) = (None, None);
         if mask & 0x10 != 0 {
-            player.entity.hit(r, now);
+            first = Some(player.entity.hit(r, now));
         }
         if mask & 0x20 != 0 {
             let square = (r.g2() as u16, r.g2() as u16);
@@ -608,7 +640,22 @@ impl Session {
             }
         }
         if mask & 0x400 != 0 {
-            player.entity.hit(r, now);
+            second = Some(player.entity.hit(r, now));
+        }
+        if first.is_some() || second.is_some() {
+            let me = Target::Player(g.pid);
+            let who = which.and_then(|i| g.players.get(i)).map_or(0, |p| p.index);
+            let (from, to) = match which {
+                // Who faces the player is likely who it was.
+                None => {
+                    let npc = g.npcs.iter().find(|n| n.entity.facing == Some(me)).map(|n| Target::Npc(n.index));
+                    (npc.or_else(|| g.players.iter().find(|p| p.entity.facing == Some(me)).map(|p| Target::Player(p.index))), None)
+                }
+                Some(_) => (None, Some(Target::Player(who))),
+            };
+            if which.is_none() || g.me.entity.facing == to {
+                [first, second].into_iter().flatten().for_each(|b| g.record.blow(from, to, b));
+            }
         }
         if let Some((kind, name, text)) = chat {
             self.message(kind, name, text);
@@ -652,8 +699,14 @@ impl Session {
             let npc = &mut npcs[i];
             let e = &mut npc.entity;
             let mask = r.g1();
+            let mut hit = |e: &mut Entity, r: &mut Reader| {
+                let (to, blow) = (Some(Target::Npc(npc.index)), e.hit(r, now));
+                if g.me.entity.facing == to {
+                    g.record.blow(None, to, blow);
+                }
+            };
             if mask & 0x1 != 0 {
-                e.hit(r, now);
+                hit(e, r);
             }
             if mask & 0x2 != 0 {
                 e.animate(r, now, config);
@@ -665,7 +718,7 @@ impl Session {
                 e.say(r.gstr(), 0, 0, now + 100);
             }
             if mask & 0x10 != 0 {
-                e.hit(r, now);
+                hit(e, r);
             }
             if mask & 0x20 != 0 && !npc.set_kind(r.g2(), config) {
                 return Err("unknown npc type");

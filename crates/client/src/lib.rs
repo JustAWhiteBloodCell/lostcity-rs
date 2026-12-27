@@ -17,7 +17,7 @@ mod watched;
 pub use entity::{COLOURS as DESIGN_COLOURS, Anims, Appearance, Carried, Chat, Entity, ExactMove, Hit, Motion, Npc, Player, Spotanim, Step, Target};
 pub use event::{Event, LoginError, Message, MessageKind, ProtocolError};
 pub use actions::{Design, Verb};
-pub use game::{Camera, CameraTarget, Friend, Game, GroundItem, Hint, LocChange, LocMotion, MapAnim, PlacedLoc, Projectile, Stat, Welcome};
+pub use game::{Blow, Camera, CameraTarget, Friend, Game, GroundItem, Hint, LocChange, LocMotion, MapAnim, PlacedLoc, Projectile, Record, Stat, Welcome};
 pub use path::{Goal, Reach, find_route};
 pub use prot::REVISION;
 pub use session::{Credentials, Failure, Options, Session, Status, Traffic};

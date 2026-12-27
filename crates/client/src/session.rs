@@ -174,6 +174,11 @@ impl Session {
         &self.game
     }
 
+    /// What is kept to look back at. Whoever looks says what to keep.
+    pub fn record_mut(&mut self) -> &mut crate::Record {
+        &mut self.game.record
+    }
+
     /// Goes up with every change to the game, by the server or by an action, but not when things only
     /// move between tiles or finish an animation. What is computed from the game can be kept until then.
     pub fn revision(&self) -> u64 {
@@ -453,6 +458,28 @@ mod tests {
         assert!(changed(&mut |s| s.select_tab(4)));
         assert!(changed(&mut |s| s.scroll(1, 4)));
         assert!(changed(&mut |s| s.notice("hello")));
+    }
+
+    #[test]
+    fn interfaces_change_where_they_are_told_to() {
+        use crate::prot::server::*;
+        let Some(assets) = assets() else { return };
+        let mut session = in_game(&assets, false);
+        let packets: [(u8, &[u8]); 5] = [
+            (IF_SETHIDE, &[1, 2, 1]),
+            (IF_SETMODEL, &[1, 3, 0, 9]),
+            (IF_SETNPCHEAD, &[1, 4, 0, 8]),
+            (IF_SETANIM, &[1, 5, 0, 7]),
+            (IF_SETPOSITION, &[1, 6, 0, 5, 0, 6]),
+        ];
+        for (opcode, body) in packets {
+            session.decode(opcode, &mut Reader::new(body)).unwrap();
+        }
+        let changes = |component: u16| session.game.ui.overrides.get(&component).unwrap();
+        assert_eq!(changes(258).hide, Some(true));
+        assert!(matches!(changes(259).model, Some(crate::ModelRef::Model(9))));
+        assert!(matches!(changes(260).model, Some(crate::ModelRef::NpcHead(8))));
+        assert_eq!((changes(261).anim, changes(262).position), (Some(7), Some((5, 6))));
     }
 
     #[test]

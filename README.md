@@ -19,7 +19,7 @@ sessions as you like, and drawing them is optional.
 | `lc-net` | One thread that connects many sessions, and downloads |
 | `lc-render` | Software renderer for models and landscape |
 | `lc-view` | The original screen, mouse and keyboard, for any session |
-| `lc-script` | Lua scripts that play sessions, see [docs/scripting.md](docs/scripting.md) |
+| `lc-script` | Lua scripts that play sessions. [docs/scripting.md](docs/scripting.md) is the guide, with the whole API |
 | `lc-cli` | The `lc` command: `play`, `run`, `mcp`, `check`, `swarm`, `shot` |
 
 ## Checking it
@@ -27,6 +27,8 @@ sessions as you like, and drawing them is optional.
     cargo test --workspace                  # includes thousands of results recorded from the original
     lc check                                # plays: talks, trades items, walks, reconnects
     lc run scripts/tour.lua NAME NAME       # tries what scripts can do, and that bots can talk
+    lc run scripts/goods.lua NAME NAME      # bank, shop, trade, food and equipment
+    lc run scripts/crafts.lua NAME...       # crafts, fighting, prayer, chat; up to 5 names share the work
     harness/mcp.py                          # uses `lc mcp` as an agent would
     harness/scenes.sh DIR                   # plays the same scenes with both clients, compares pictures
     harness/same.sh                         # whether frames that leave out what stayed the same are right

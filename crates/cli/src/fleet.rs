@@ -1,12 +1,13 @@
 //! Characters played by scripts, without a window: only their packets cost anything.
 
-use crate::{Result, account, swarm::usage};
+use crate::{Result, account, shot::{Studio, png}, swarm::usage};
 use lc_client::{Event, Session};
-use lc_net::{Driver, Link, SessionId};
+use lc_net::{Driver, Files, Link, SessionId, World};
 use lc_script::{Bot, Output, Shared, Status};
+use lc_view::{HEIGHT, WIDTH};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
     rc::Rc,
     time::{Duration, Instant},
@@ -34,12 +35,47 @@ pub struct Fleet {
     shared: Rc<Shared>,
     /// Game ticks that scripts were there for, all added up.
     pub ticks: u64,
+    world: World,
+    files: Files,
+    studios: HashMap<SessionId, Studio>,
+    pictures: u32,
 }
 
 impl Fleet {
-    pub fn new(mut driver: Driver) -> Self {
+    pub fn new(world: &World, files: &Files, mut driver: Driver) -> Self {
         driver.gather(GATHER);
-        Fleet { driver, members: BTreeMap::new(), shared: Rc::default(), ticks: 0 }
+        let (world, files) = (world.clone(), files.clone());
+        Fleet { driver, members: BTreeMap::new(), shared: Rc::default(), ticks: 0, world, files, studios: HashMap::new(), pictures: 0 }
+    }
+
+    /// Draws what a player would see now, as a PNG file.
+    pub fn picture(&mut self, id: SessionId) -> Result<Vec<u8>> {
+        let assets = self.driver.assets().clone();
+        if !self.studios.contains_key(&id) {
+            self.studios.insert(id, Studio::new(&self.world, &self.files, &self.driver)?);
+        }
+        // Only what is drawn needs to be animated.
+        self.driver.animate(id, true);
+        self.turn(Duration::from_millis(50))?;
+        let pixels = match (self.studios.get_mut(&id), self.driver.session_mut(id).filter(|s| s.is_in_game())) {
+            (Some(studio), Some(session)) => studio.draw(&assets, |v| v.draw(session).to_vec()),
+            _ => Err("not in the game".into()),
+        };
+        self.driver.animate(id, false);
+        Ok(png(WIDTH, HEIGHT, &pixels?))
+    }
+
+    /// Draws a picture that a script asked for, and tells it where that is.
+    pub fn deliver_picture(&mut self, id: SessionId) {
+        let drawn = self.picture(id);
+        let Some(member) = self.members.get(&id) else { return };
+        self.pictures += 1;
+        let file = format!("screenshots/{}-{}.png", member.name, self.pictures);
+        let saved = drawn.and_then(|png| {
+            fs::create_dir_all("screenshots")?;
+            Ok(fs::write(&file, png)?)
+        });
+        member.bot.picture(saved.map_or_else(|e| format!("error: {e}"), |()| file));
     }
 
     /// Logs a character in to be played by a script, given as its file name and contents.
@@ -92,6 +128,7 @@ impl Fleet {
         }
         for &id in ids {
             self.members.remove(&id);
+            self.studios.remove(&id);
             self.driver.remove(id);
         }
         Ok(())
@@ -99,10 +136,10 @@ impl Fleet {
 }
 
 /// Plays characters by one script until it ends for all of them.
-pub fn run(driver: Driver, file: &str, names: &[&str]) -> Result {
+pub fn run(world: &World, files: &Files, driver: Driver, file: &str, names: &[&str]) -> Result {
     let source = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let (bare, _) = usage();
-    let mut fleet = Fleet::new(driver);
+    let mut fleet = Fleet::new(world, files, driver);
     for name in names {
         fleet.add(name, Some((file, &source)))?;
     }
@@ -113,15 +150,17 @@ pub fn run(driver: Driver, file: &str, names: &[&str]) -> Result {
     let (mut cost, mut most) = (String::new(), bare);
     while !fleet.members.is_empty() {
         let touched = fleet.turn(Duration::from_millis(200))?;
-        let mut ended = Vec::new();
+        let (mut ended, mut posing) = (Vec::new(), Vec::new());
         for id in touched {
             let Some(member) = fleet.members.get(&id) else { continue };
             if *member.bot.status() != Status::Waiting {
                 waiting.remove(&id);
             }
             while let Some(output) = member.hear() {
-                if let Output::Print(line) = output {
-                    println!("{}: {line}", member.name);
+                match output {
+                    Output::Print(line) => println!("{}: {line}", member.name),
+                    Output::Picture => posing.push(id),
+                    Output::Result(..) => {}
                 }
             }
             let end = match member.bot.status() {
@@ -138,6 +177,7 @@ pub fn run(driver: Driver, file: &str, names: &[&str]) -> Result {
                 ended.push(id);
             }
         }
+        posing.into_iter().for_each(|id| fleet.deliver_picture(id));
         if begin.is_none() && waiting.is_empty() {
             begin = Some((fleet.ticks, usage().1));
         }

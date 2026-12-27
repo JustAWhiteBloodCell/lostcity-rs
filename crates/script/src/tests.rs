@@ -37,7 +37,7 @@ impl Fixture {
 }
 
 fn printed(outputs: &Outputs) -> Vec<String> {
-    outputs.borrow_mut().drain(..).map(|o| match o { Output::Print(t) => t, Output::Result(id, r) => format!("{id}: {r:?}") }).collect()
+    outputs.borrow_mut().drain(..).map(|o| match o { Output::Print(t) => t, Output::Result(id, r) => format!("{id}: {r:?}"), Output::Picture => "picture".into() }).collect()
 }
 
 #[test]
@@ -153,4 +153,49 @@ fn sleeping_scripts_cost_nothing() {
     assert_eq!(printed(&out), ["1: Ok(\"14\")"]);
     f.tick(&mut a, 3);
     assert_eq!(a.status(), &Status::Done);
+}
+
+/// Every function of the scripts' world, by name.
+fn functions() -> std::collections::BTreeSet<&'static str> {
+    let sources = LIBRARIES.iter().map(|(_, source)| *source).chain([PRELUDE]);
+    sources.flat_map(defined).filter(|n| n.split_once('.').is_some_and(|(_, name)| name.chars().all(char::is_alphanumeric))).collect()
+}
+
+#[test]
+fn libraries_have_what_they_claim() {
+    let Some(mut f) = fixture() else { return };
+    let names = functions();
+    assert!(names.len() > 190, "found only {}", names.len());
+    // Each in a bot of its own would be slow, so the first to be asked for is another one each time.
+    for first in ["bot.walkTo", "bot.trade", "sdk.isPrayerActive", "bot.mineRock", "sdk.say", "sdk.getShopItems"] {
+        let all: Vec<_> = names.iter().map(|n| format!("assert({n} ~= nil, '{n}')")).collect();
+        let (mut bot, out) = f.bot("a", Some(&format!("assert({first}) assert(Spells.BIND == 1572) {}", all.join("\n"))));
+        f.tick(&mut bot, 1);
+        assert_eq!((bot.status(), printed(&out)), (&Status::Done, vec![]));
+    }
+}
+
+#[test]
+fn the_guide_has_every_function() {
+    let guide = include_str!("../../../docs/scripting.md");
+    let mentions = |name: &str| guide.match_indices(name).any(|(i, _)| {
+        let edge = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        edge(guide[..i].chars().next_back()) && edge(guide[i + name.len()..].chars().next())
+    });
+    let missing: Vec<_> = functions().into_iter().filter(|n| !mentions(n)).collect();
+    assert!(missing.is_empty(), "docs/scripting.md lacks {missing:?}");
+}
+
+#[test]
+fn the_guide_has_no_typos_in_its_lua() {
+    let Some(mut f) = fixture() else { return };
+    let guide = include_str!("../../../docs/scripting.md");
+    assert!(guide.contains(include_str!("../../../scripts/woodcutter.lua").trim_end()), "the guide shows another scripts/woodcutter.lua");
+    let blocks: Vec<_> = guide.split("```lua\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+    assert!(blocks.len() > 15);
+    for block in blocks {
+        let (mut bot, _) = f.bot("a", Some(&format!("local function example() {block}\nend")));
+        f.tick(&mut bot, 1);
+        assert_eq!(bot.status(), &Status::Done, "{block}");
+    }
 }

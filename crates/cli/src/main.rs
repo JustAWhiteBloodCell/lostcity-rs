@@ -56,7 +56,7 @@ fn run() -> Result {
         ["swarm", n, secs] => swarm::run(connect, n.parse()?, secs.parse()?),
         #[cfg(feature = "window")]
         ["play", ref names @ ..] if !names.is_empty() => play::run(&world, &files, connect()?, names),
-        ["run", script, ref names @ ..] if !names.is_empty() => fleet::run(connect()?, script, names),
+        ["run", script, ref names @ ..] if !names.is_empty() => fleet::run(&world, &files, connect()?, script, names),
         ["mcp"] => mcp::run(&world, &files, connect()?),
         ["shot", name, ref steps @ ..] => shot::run(&world, &files, connect()?, name, steps),
         _ => Err(USAGE.into()),

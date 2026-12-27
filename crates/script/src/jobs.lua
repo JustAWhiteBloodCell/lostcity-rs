@@ -1,23 +1,11 @@
--- Whole jobs, which wait for how they end. The prelude passes what they need of it.
+-- Getting around, and doing things to what is around. The prelude passes what they need of it.
 local native, prelude = ...
-local Regex, TICK, chat, optionOf, sent, wait, til =
-    prelude.Regex, prelude.TICK, prelude.chat, prelude.optionOf, prelude.sent, prelude.wait, prelude.til
-
-local function fail(result, reason, message) result.success, result.reason, result.message = false, reason, message return result end
+local Regex, TICK, optionOf, sent, wait, til, fail, target, refused, approach, effect =
+    prelude.Regex, prelude.TICK, prelude.optionOf, prelude.sent, prelude.wait, prelude.til, prelude.fail, prelude.target, prelude.refused,
+    prelude.approach, prelude.effect
 
 function bot.waitForIdle(timeout)
     til(timeout or 10000, function() return not native.moving() end)
-end
-local function target(it, find, options)
-    if type(it) == "table" and getmetatable(it) ~= Regex then return it end
-    return find(it, options)
-end
--- The server says so in chat when there is no way to something.
-local function refused(since)
-    for i = #chat, 1, -1 do
-        if chat[i].tick < since then return nil end
-        if chat[i].type == 0 and chat[i].text:find("can't reach") then return "cant_reach" end
-    end
 end
 
 -- Something is over: the server said no, or a dialogue wants to know more.
@@ -125,12 +113,6 @@ function bot.walkTo(x, z, tolerance, options)
     return sent(false, "Walked for too long", "timeout")
 end
 
--- What is out of reach is behind something, so this gets near first. Whether that is enough is up to the
--- server: some let themselves be talked to across a counter.
-local function approach(it)
-    if it.reachable == false and it.distance > 3 then bot.walkTo(it.x, it.z, 2) end
-end
-
 -- A door by name or as found, or the nearest.
 function bot.openDoor(it)
     local door = target(it or "door|gate", sdk.findNearbyLoc)
@@ -153,88 +135,113 @@ function bot.openDoor(it)
     return result
 end
 
-function bot.interactNpc(it, option)
-    local npc = target(it, sdk.findNearbyNpc, { withOption = option })
-    if not npc then return sent(false, "No such NPC", "no_match") end
-    local op = optionOf(npc, option or 1)
-    if not op then return sent(false, npc.name .. " has no such option", "no_option") end
-    approach(npc)
-    local result = sdk.sendInteractNpc(npc.index, op)
-    result.npc = npc
-    return result
-end
+-- Uses an option, by its number or text, and waits until something comes of it.
+function bot.interactNpc(it, option) return effect(function() return prelude.useNpc(it, option) end) end
 function bot.interactLoc(it, option)
-    local loc = target(it, sdk.findNearbyLoc, { withOption = option })
-    if not loc then return sent(false, "No such loc", "no_match") end
-    local op = optionOf(loc, option or 1)
-    if not op then return sent(false, loc.name .. " has no such option", "no_option") end
-    approach(loc)
-    local result = sdk.sendInteractLoc(loc.x, loc.z, loc.id, op)
-    result.loc = loc
-    return result
+    local loc
+    return effect(function()
+        local result = prelude.useLoc(it, option)
+        loc = result.loc
+        return result
+    end, function() return not native.hasLoc(loc.x, loc.z, loc.id) end)
 end
 function bot.talkTo(it)
     local since = sdk.getTick()
-    local result = bot.interactNpc(it, "^talk")
+    local result = prelude.useNpc(it, "^talk")
     if not result.success then return result end
     local how = til(30000, function() return native.isTalking() and "open" or refused(since) end)
     if how ~= "open" then return fail(result, how or "timeout", "No dialogue opened") end
-    result.dialog = native.dialog()
+    result.dialog = sdk.getDialog()
     return result
 end
 function bot.pickupItem(it)
     local item = target(it, sdk.findGroundItem)
-    if not item then return sent(false, "No such item", "no_match") end
+    if not item then return sent(false, "No such item", "item_not_found") end
     approach(item)
-    local had, since = sdk.countInventoryItems(function(n) return n == item.name end), sdk.getTick()
+    local function same(name) return name == item.name end
+    local had, since = sdk.countInventoryItems(same), sdk.getTick()
     local result = sdk.sendPickup(item.x, item.z, item.id)
-    if not result.success then return result end
+    if not result.success then return fail(result, "taken_by_other", "It is gone") end
     local how = til(30000, function()
-        return sdk.countInventoryItems(function(n) return n == item.name end) > had and "got" or refused(since)
+        if sdk.countInventoryItems(same) > had then return "got" end
+        if prelude.said(since, "space") then return "inventory_full" end
+        for _, other in ipairs(sdk.getGroundItems()) do
+            if other.id == item.id and other.x == item.x and other.z == item.z then return refused(since) end
+        end
+        -- It goes a moment before it arrives.
+        sdk.waitForTicks(1)
+        return sdk.countInventoryItems(same) > had and "got" or "taken_by_other"
     end)
     result.item = item
     return how == "got" and result or fail(result, how or "timeout", "Did not get it")
 end
+-- Every one of them if not told how many.
 function bot.dropItem(it, amount)
+    if amount == nil or amount == "all" then amount = math.huge end
+    if type(amount) ~= "number" or amount <= 0 then return sent(false, "Not an amount", "invalid_amount") end
     local dropped = 0
-    amount = amount == nil and math.huge or amount == "all" and math.huge or amount
     while dropped < amount do
-        local item = type(it) == "table" and getmetatable(it) ~= Regex and sdk.getInventoryItem(it.slot) or type(it) ~= "table" and sdk.findInventoryItem(it)
-            or getmetatable(it) == Regex and sdk.findInventoryItem(it)
-        if not item or type(it) == "table" and it.id and it.id ~= item.id then break end
+        local item = prelude.carried(it)
+        if not item then break end
         local slot, result = item.slot, sdk.sendDropItem(item.slot)
         if not result.success then return result end
         if not til(5000, function() local now = sdk.getInventoryItem(slot) return not now or now.id ~= item.id end) then
-            return sent(false, "Still have it", "timeout")
+            result = sent(false, "Still have it", "timeout")
+            result.slotsDropped = dropped
+            return result
         end
         dropped = dropped + 1
+        if math.type(it) == "integer" then break end
     end
-    local result = sent(dropped > 0, "Dropped " .. dropped, "no_match")
-    result.dropped = dropped
+    local result = sent(dropped > 0 and (amount == math.huge or dropped == amount), "Dropped " .. dropped, "item_not_found")
+    result.slotsDropped = dropped
     return result
 end
--- Gets a new character out of the tutorial, before which hardly anything works.
-function bot.skipTutorial()
-    if native.hasTab(3) then return sent(true, "Not in the tutorial") end
-    sdk.sendAcceptCharacterDesign()
+-- Gets a new character out of the tutorial, before which hardly anything works. Where one is tells it
+-- best: tabs come and go in the first moments.
+local function inTutorial()
+    local x, z = native.player()
+    if z > 6400 then z = z - 6400 end
+    return x >= 3053 and x <= 3156 and z >= 3056 and z <= 3136
+end
+function bot.skipTutorial(options)
+    if not inTutorial() then return sent(true, "Not in the tutorial") end
+    if options and options.randomizeAppearance then sdk.sendRandomizeCharacterDesign() else sdk.sendAcceptCharacterDesign() end
     sdk.waitForTicks(2)
     sdk.sendCloseModal()
     til(36000, function() return sdk.findNearbyNpc("^RuneScape Guide$") end)
     local talk = bot.talkTo("^RuneScape Guide$")
     if not talk.success then return talk end
     local out = til(30000, function()
-        if native.hasTab(3) then return true end
+        if not inTutorial() then return true end
         if not sdk.clickDialogByText("^Yes please").success then sdk.sendClickDialog(0) end
     end)
+    -- What one gets along comes a moment later.
+    til(5 * TICK, function() return native.hasTab(3) and #sdk.getInventory() > 0 end)
     return sent(out, out and "Skipped" or "Still in the tutorial", "timeout")
 end
 function bot.waitForInventoryItem(pattern, timeout)
     return til(timeout or 30000, function() return sdk.findInventoryItem(pattern) end) or error("waited too long for an item", 3)
 end
+function bot.waitForSkillLevel(name, level, timeout)
+    return til(timeout or 60000, function() local skill = sdk.getSkill(name) return skill and skill.baseLevel >= level and skill end) or error("waited too long for a level", 3)
+end
 function bot.chopTree(it)
+    bot.dismissBlockingUI()
     local since, xp = sdk.getTick(), sdk.getSkillXp("Woodcutting")
-    local result = bot.interactLoc(it or "^tree$", "chop")
+    local result = prelude.useLoc(it or "^tree$", "chop")
     if not result.success then return result end
-    local how = til(60000, function() return sdk.getSkillXp("Woodcutting") > xp and "cut" or refused(since) end)
-    return how == "cut" and result or fail(result, how or "timeout", "Got no logs")
+    local tree = result.loc
+    local why, message
+    local how = til(60000, function()
+        if sdk.getSkillXp("Woodcutting") > xp then return "cut" end
+        why, message = prelude.refusal()
+        if why then return why end
+        message = prelude.said(since, "too full")
+        if message then return "inventory_full" end
+        return refused(since) or not native.hasLoc(tree.x, tree.z, tree.id) and "rejected" or nil
+    end)
+    if how ~= "cut" then return fail(result, how or "timeout", message or how == "rejected" and "Someone else was faster" or "Got no logs") end
+    result.logs, result.message = sdk.findInventoryItem("logs$"), "Chopped " .. tree.name
+    return result
 end

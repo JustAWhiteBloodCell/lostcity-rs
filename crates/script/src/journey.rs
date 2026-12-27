@@ -139,3 +139,9 @@ pub fn avoid(lua: &Lua, s: &mut Session, (x, z, until): (i32, i32, u64)) -> Resu
     journey(lua)?.closed.push(((s.game().level, x, z), until));
     Ok(Value::Nil)
 }
+
+/// Whether a door on this level is left alone at some tick.
+pub fn avoided(lua: &Lua, s: &mut Session, (x, z, now): (i32, i32, u64)) -> Result<bool> {
+    let door = (s.game().level, x, z);
+    Ok(journey(lua)?.closed.iter().any(|&(d, until)| d == door && until > now))
+}

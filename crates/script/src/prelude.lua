@@ -9,7 +9,7 @@ local loadText = load
 function load(chunk, name, _, ...) return loadText(chunk, name, "t", ...) end
 
 sdk, bot, bots = {}, {}, {}
-local tick, tasks, handlers, chat = 0, {}, {}, {}
+local tick, tasks, handlers, chat, heard = 0, {}, {}, {}, 0
 
 -- Patterns: a string is a regular expression that ignores case, `re(text, flags)` one that only does
 -- with the flag "i", and a function gets a name and decides.
@@ -95,34 +95,49 @@ local function kindOf(what, id)
     local known = kinds[what][id]
     if not known then
         local name, options, combat, size = native.kind(what, id)
-        known = { name = name, options = options, combat = combat, size = size }
+        local texts = {}
+        for i, o in ipairs(options) do texts[i] = o.text end
+        known = { name = name, options = options, texts = texts, combat = combat, size = size }
         kinds[what][id] = known
     end
     return known
 end
 
 -- What native code finds comes as numbers. These make tables of them.
-local function makeNpc(id, x, z, distance, reachable, index, hp, max, fights, anim, spot)
+-- Someone comes as one number: from 1 on for NPCs, from -1 down for players.
+local function targetOf(number)
+    if number > 0 then return "npc", number - 1 end
+    if number < 0 then return "player", -number - 1 end
+    return "none", -1
+end
+-- `hit` is how many ticks ago someone was hit last, or -1.
+local function fights(hit) return hit >= 0 and hit < 10 end
+local function makeNpc(id, x, z, distance, reachable, index, hp, max, hit, anim, spot, target)
     local kind, known = kindOf("npcs", id), max > 0
+    local targetType, targetIndex = targetOf(target)
     return {
-        kind = "npc", id = id, name = kind.name, x = x, z = z, distance = distance, reachable = reachable == 1, index = index,
-        optionsWithIndex = kind.options, combatLevel = kind.combat, size = kind.size, hp = known and hp or nil, maxHp = known and max or nil,
-        healthPercent = known and hp * 100 / max or nil, inCombat = fights == 1, animId = anim, spotanimId = spot,
+        kind = "npc", id = id, name = kind.name, x = x, z = z, tileX = x, tileZ = z, distance = distance, reachable = reachable == 1, index = index,
+        options = kind.texts, optionsWithIndex = kind.options, combatLevel = kind.combat, size = kind.size, hp = known and hp or nil, maxHp = known and max or nil,
+        healthPercent = known and hp * 100 / max or nil, inCombat = fights(hit), animId = anim, spotanimId = spot,
+        targetType = targetType, targetIndex = targetIndex, lastCombatTick = hit >= 0 and tick - hit or nil,
     }
 end
-local function makePlayer(index, x, z, distance, reachable, hp, max, fights, anim, spot, combat, icons)
-    local known = max > 0
+local function makePlayer(index, x, z, distance, reachable, hp, max, hit, anim, spot, combat, more)
+    local known, weapon = max > 0, (more >> 8 & 0xffff) - 1
+    local targetType, targetIndex = targetOf((more >> 24) - 0x10000)
     return {
-        kind = "player", index = index, x = x, z = z, distance = distance, reachable = reachable == 1, optionsWithIndex = {},
-        combatLevel = combat, headicons = icons, hp = known and hp or nil, maxHp = known and max or nil,
-        healthPercent = known and hp * 100 / max or nil, inCombat = fights == 1, animId = anim, spotanimId = spot,
+        kind = "player", index = index, x = x, z = z, worldX = x, worldZ = z, distance = distance, reachable = reachable == 1, optionsWithIndex = {},
+        combatLevel = combat, headicons = more & 0xff, hp = known and hp or nil, maxHp = known and max or nil,
+        healthPercent = known and hp * 100 / max or nil, inCombat = fights(hit), animId = anim, spotanimId = spot,
+        weaponId = weapon >= 0 and weapon or nil, weaponName = weapon >= 0 and kindOf("held", weapon).name or nil,
+        combatTargetType = targetType, combatTargetIndex = targetIndex,
     }
 end
 local function makeLoc(id, x, z, distance, reachable, level, shape, angle, shown)
     local kind = kindOf("locs", shown)
     return {
         id = id, name = kind.name, x = x, z = z, level = level, distance = distance, reachable = reachable == 1,
-        optionsWithIndex = kind.options, shape = shape, angle = angle,
+        options = kind.texts, optionsWithIndex = kind.options, shape = shape, angle = angle,
     }
 end
 local function makeGroundItem(id, x, z, distance, reachable, count)
@@ -225,14 +240,27 @@ sdk.getInventory, sdk.getInventoryItem, sdk.findInventoryItem, sdk.countInventor
 sdk.getEquipment, sdk.getEquipmentItem, sdk.findEquipmentItem = holder("worn", native.WORN)
 
 local display
+-- What is rarely asked about oneself.
+local person = { __index = function(self, key)
+    if key == "index" then return native.index() end
+    if key == "combat" then
+        local hit, target = select(8, native.player()), select(15, native.player())
+        local targetType, index = targetOf(target)
+        return { inCombat = self.inCombat, targetType = targetType, targetIndex = index, lastDamageTick = hit >= 0 and tick - hit or -1 }
+    end
+    if key ~= "lifeId" and key ~= "respawnCount" and key ~= "lastDeathTick" then return nil end
+    local deaths, respawns, died = native.record()
+    if key == "lastDeathTick" then return died and tick - died end
+    return key == "lifeId" and deaths + respawns or respawns
+end }
 local function me()
     if (display or "") == "" then display = native.display() end
-    local x, z, level, hp, max, health, full, fights, anim, spot, energy, weight, moving, combat = native.player()
-    return {
+    local x, z, level, hp, max, health, full, hit, anim, spot, energy, weight, moving, combat = native.player()
+    return setmetatable({
         name = display, combatLevel = combat, x = x, z = z, worldX = x, worldZ = z, level = level, hp = hp, maxHp = max, isDead = hp == 0,
-        healthPercent = full > 0 and health * 100 / full or nil, inCombat = fights == 1, animId = anim, spotanimId = spot,
+        healthPercent = full > 0 and health * 100 / full or nil, inCombat = fights(hit), animId = anim, spotanimId = spot,
         runEnergy = energy, runWeight = weight, moving = moving == 1,
-    }
+    }, person)
 end
 sdk.getPlayer = me
 function sdk.getSkills() return once("skills", native.skills) end
@@ -246,15 +274,21 @@ function sdk.getSkillXp(name)
     local skill = sdk.getSkill(name)
     return skill and skill.experience
 end
-function sdk.getDialog() return native.dialog() end
+-- `allComponents` is for those who want to see the texts one by one.
+local page = { __index = function(_, key) return key == "allComponents" and native.pages() or nil end }
+function sdk.getDialog() return setmetatable(native.dialog(), page) end
 function sdk.getTick() return tick end
+local TALK = { 1, 2, 3, 6, 7 }
+-- What people said, or what else there is by its types. Newest last.
 function sdk.getChat(options)
     options = options or {}
-    local found = {}
+    local found, wanted = {}, {}
+    for _, kind in ipairs(options.types or TALK) do wanted[kind] = true end
     for i = #chat, 1, -1 do
         if #found >= (options.limit or 50) then break end
-        table.insert(found, 1, chat[i])
+        if wanted[chat[i].type] and (options.includeSelf ~= false or not chat[i].fromSelf) then found[#found + 1] = chat[i] end
     end
+    for i = 1, #found // 2 do found[i], found[#found + 1 - i] = found[#found + 1 - i], found[i] end
     return found
 end
 
@@ -262,8 +296,22 @@ end
 local looks = {
     tick = sdk.getTick, player = sdk.getPlayer, skills = sdk.getSkills, inventory = sdk.getInventory,
     equipment = sdk.getEquipment, nearbyNpcs = sdk.getNearbyNpcs, nearbyPlayers = sdk.getNearbyPlayers,
-    nearbyLocs = sdk.getNearbyLocs, groundItems = sdk.getGroundItems, gameMessages = sdk.getChat,
+    nearbyLocs = sdk.getNearbyLocs, groundItems = sdk.getGroundItems, gameMessages = function() return table.move(chat, 1, #chat, 1, {}) end,
     dialog = sdk.getDialog, modalInterface = native.modal, inGame = function() return true end,
+    modalOpen = function() return native.modal() ~= nil end, revision = sdk.getTick,
+    prayers = function() return sdk.getPrayerState() end, trade = function() return sdk.getTradeState() end,
+    shop = function() return sdk.getShopState() end, bank = function() return sdk.getBankState() end, interface = function() return sdk.getInterface() end,
+    combatStyle = function() return sdk.getCombatStyle() end, combatEvents = function() return sdk.getCombatEvents() end,
+    recentDialogs = function() return sdk.getRecentDialogs() end, isSkulled = function() return native.varp(78) ~= 0 end,
+    autoRetaliateEnabled = function() return native.varp(172) == 0 end, specialEnergy = function() return native.varp(300) // 10 end,
+    specialActive = function() return native.varp(301) ~= 0 end,
+    opFeedback = function()
+        local _, _, _, stops, stopped, refusals, refused = native.record()
+        return {
+            mapFlagUnsetCount = stops, lastMapFlagUnsetTick = stopped and tick - stopped or -1,
+            opRejectedCount = refusals, lastOpRejectedTick = refused and tick - refused or -1,
+        }
+    end,
 }
 local lazy = { __index = function(state, key)
     local value = looks[key] and looks[key]()
@@ -301,7 +349,11 @@ function sdk.sendTalkToNpc(index) return sdk.sendInteractNpc(index, 1) end
 function sdk.sendInteractPlayer(index, option) return answer(native.usePlayer(index, { "op", option or 2 }), "use option of player " .. index) end
 function sdk.sendInteractLoc(x, z, id, option) return answer(native.useLoc(x, z, id, { "op", option or 1 }), "use option of loc " .. id) end
 function sdk.sendPickup(x, z, id) return answer(native.useGroundItem(x, z, id, { "op", 3 }), "pick up item " .. id) end
-function sdk.sendUseItem(slot, option) return answer(native.useHeld(slot, { "op", option or 1 }), "use item in slot " .. slot) end
+-- Of the backpack, or of another inventory given as its component.
+function sdk.sendUseItem(slot, option, component)
+    if component and component ~= native.BACKPACK then return answer(native.invButton(component, slot, option or 1), "use item in slot " .. slot) end
+    return answer(native.useHeld(slot, { "op", option or 1 }), "use item in slot " .. slot)
+end
 function sdk.sendUseEquipmentItem(slot, option) return answer(native.invButton(native.WORN, slot, option or 1), "use worn item in slot " .. slot) end
 function sdk.sendDropItem(slot) return answer(native.useHeld(slot, { "op", 5 }), "drop item in slot " .. slot) end
 function sdk.sendUseItemOnItem(from, to) return answer(native.useHeld(to, { "item", from }), "use items on each other") end
@@ -328,9 +380,19 @@ end
 function sdk.sendCountDialog(n) return answer(native.count(n), "enter " .. n) end
 function sdk.sendCloseModal() native.close() return sent(true, "Closed") end
 function sdk.sendAcceptCharacterDesign() native.design(false) return sent(true, "Chosen") end
+function sdk.sendRandomizeCharacterDesign()
+    native.design(math.random(2) == 1, math.random(0, 0x7fffffff))
+    return sent(true, "Chosen by chance")
+end
 function sdk.sendSetTab(tab) return answer(native.tab(tab), "open tab " .. tab) end
-function sdk.sendSay(text) native.say(text) return sent(true, "Said") end
-function sdk.sendPrivateMessage(name, text) native.tell(name, text) return sent(true, "Sent") end
+-- The game carries 80 characters. For more there are `say` and `dm`.
+local function spoken(text)
+    local result = sent(true, "Sent")
+    result.data = { sent = math.min(#text, 80), truncated = #text > 80, finalText = text:sub(1, 80) }
+    return result
+end
+function sdk.sendSay(text) native.say(text) return spoken(text) end
+function sdk.sendPrivateMessage(name, text) native.tell(name, text) return spoken(text) end
 -- Not in rs-sdk: commands for worlds that allow them.
 function sdk.sendCommand(text) native.command(text) return sent(true, "Sent") end
 function sdk.logout() return answer(native.logout(), "log out") end
@@ -350,7 +412,7 @@ function sdk.sendWait(n) sdk.waitForTicks(n) return sent(true, "Waited") end
 function sdk.waitForStateUpdate() return sdk.waitForTicks(1) end
 -- Returns what the condition returned, or nil when time is up.
 local function til(timeout, condition)
-    local last = tick + math.ceil((timeout or 30000) / TICK)
+    local last = tick + (timeout == math.huge and timeout or math.ceil((timeout or 30000) / TICK))
     while true do
         local found = condition()
         if found then return found end
@@ -427,28 +489,35 @@ function bots.claim(key, value, was) return native.claim(key, value, was) end
 
 -- Whole jobs are many, and most scripts use few or none, so they load when a name is first asked for.
 -- Every job takes a tick at least, so that a script which tries again and again does not hold up all bots.
-local later = { "jobs", "goods" }
-local passed = { Regex = Regex, TICK = TICK, chat = chat, optionOf = optionOf, sent = sent, wait = wait, til = til, holder = holder }
+local passed = {
+    Regex = Regex, TICK = TICK, chat = chat, optionOf = optionOf, sent = sent, answer = answer, wait = wait, til = til, holder = holder,
+    matches = matches, targetOf = targetOf,
+}
 local function took(since, ...)
     if tick == since then wait() end
     return ...
 end
-local function lazy(place)
+local function bring(name)
+    if not passed.tools then passed.tools = native.library("tools")(native, passed) end
+    local known = {}
+    for job in next, bot do known[job] = true end
+    native.library(name)(native, passed.tools)
+    for key, job in next, bot do
+        -- What only looks is no job, and most jobs begin by reading away what is in the way.
+        if not known[key] and not key:find("^get") and not key:find("^find") and key ~= "dismissBlockingUI" then bot[key] = function(...) return took(tick, job(...)) end end
+    end
+end
+local function lazy(place, prefix)
     setmetatable(place, { __index = function(_, name)
-        while #later > 0 do
-            local known = {}
-            for job in next, bot do known[job] = true end
-            native.library(table.remove(later, 1))(native, passed)
-            for key, job in next, bot do
-                if not known[key] then bot[key] = function(...) return took(tick, job(...)) end end
-            end
-            local found = rawget(place, name)
-            if found ~= nil then return found end
-        end
+        local library = native.holder(prefix .. tostring(name))
+        if library then bring(library) end
+        return rawget(place, name)
     end })
 end
-lazy(bot)
-lazy(sdk)
+lazy(bot, "bot.")
+lazy(sdk, "sdk.")
+-- The numbers of spells, by their names.
+setmetatable(_G, { __index = function(_, name) if name == "Spells" then bring("fight") return rawget(_G, name) end end })
 
 local program = main and spawn(main)
 local function run(task)
@@ -498,7 +567,13 @@ return function(event, now, value, more)
     elseif event == "stop" then
         tasks, handlers = {}, {}
     elseif event == "chat" then
-        value.tick = tick
+        heard = heard + 1
+        -- Comes ahead of the tick that it belongs to, in which scripts can see it first.
+        value.tick, value.observationId = tick + 1, heard
+        if value.type == 1 or value.type == 2 then
+            if (display or "") == "" then display = native.display() end
+            value.fromSelf = value.sender == display
+        end
         chat[#chat + 1] = value
         if #chat > 200 then table.remove(chat, 1) end
         start("chat", value)
