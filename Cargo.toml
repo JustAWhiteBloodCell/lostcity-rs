@@ -12,6 +12,8 @@ lc-io = { path = "crates/io" }
 lc-cache = { path = "crates/cache" }
 lc-client = { path = "crates/client" }
 lc-net = { path = "crates/net" }
+lc-render = { path = "crates/render" }
+lc-view = { path = "crates/view" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

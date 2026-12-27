@@ -56,6 +56,8 @@ dependencies = [
  "lc-client",
  "lc-io",
  "lc-net",
+ "lc-render",
+ "lc-view",
 ]
 
 [[package]]
@@ -90,6 +92,16 @@ dependencies = [
  "flate2",
  "lc-cache",
  "lc-io",
+]
+
+[[package]]
+name = "lc-view"
+version = "0.1.0"
+dependencies = [
+ "lc-cache",
+ "lc-client",
+ "lc-io",
+ "lc-render",
 ]
 
 [[package]]

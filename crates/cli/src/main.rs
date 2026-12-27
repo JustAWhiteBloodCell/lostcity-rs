@@ -1,6 +1,7 @@
 //! `lc`: drives the client without a display, to check it against a running world and to measure it.
 
 mod check;
+mod shot;
 mod swarm;
 
 use lc_client::{Credentials, Options};
@@ -11,7 +12,9 @@ pub type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DIR] COMMAND
   check             play through a series of checks (the world must allow debug commands)
-  swarm N [SECS]    run N sessions that wander about, and report what they cost";
+  swarm N [SECS]    run N sessions that wander about, and report what they cost
+  shot NAME STEP... log in as NAME and follow steps such as 'tab 3', 'say hi', 'do CHEAT',
+                    'close', 'wait TICKS' and 'shot FILE.png'";
 
 fn run() -> Result {
     let mut world = World { host: "127.0.0.1".into(), web_port: 18888, game_port: 43694 };
@@ -39,6 +42,7 @@ fn run() -> Result {
         ["check"] => check::run(connect),
         ["swarm", n] => swarm::run(connect, n.parse()?, 60),
         ["swarm", n, secs] => swarm::run(connect, n.parse()?, secs.parse()?),
+        ["shot", name, ref steps @ ..] => shot::run(&world, &files, connect()?, name, steps),
         _ => Err(USAGE.into()),
     }
 }

@@ -11,14 +11,14 @@ use std::{
 const INVENTORY: u16 = 3214;
 const TICK: Duration = Duration::from_millis(600);
 
-struct Player {
-    driver: Driver,
-    messages: HashMap<SessionId, Vec<Message>>,
+pub struct Player {
+    pub driver: Driver,
+    pub messages: HashMap<SessionId, Vec<Message>>,
 }
 
 impl Player {
     /// Runs until a condition holds, and fails after a number of game ticks.
-    fn until(&mut self, what: &str, id: SessionId, ticks: u32, mut done: impl FnMut(&Session, &[Message]) -> bool) -> Result {
+    pub fn until(&mut self, what: &str, id: SessionId, ticks: u32, mut done: impl FnMut(&Session, &[Message]) -> bool) -> Result {
         let end = Instant::now() + TICK * ticks;
         loop {
             let messages = self.messages.entry(id).or_default();
@@ -44,14 +44,19 @@ impl Player {
     }
 
     fn login(&mut self, name: &str) -> Result<SessionId> {
-        let (credentials, options) = account(name.to_owned());
+        self.login_with(name, false)
+    }
+
+    pub fn login_with(&mut self, name: &str, animate: bool) -> Result<SessionId> {
+        let (credentials, mut options) = account(name.to_owned());
+        options.animate = animate;
         let id = self.driver.add(credentials, options);
         self.until("login", id, 20, |s, _| s.is_in_game() && s.game().scene.is_some() && s.game().me.appearance.is_some())?;
         Ok(id)
     }
 
     /// Takes a new character through the design screen and past the tutorial, as a person would.
-    fn start(&mut self, id: SessionId) -> Result {
+    pub fn start(&mut self, id: SessionId) -> Result {
         let design = self.driver.session(id).ok_or("no session")?.default_design(true);
         self.act(id, |s| s.save_design(&lc_client::Design { colours: [3, 2, 1, 4, 5], ..design }))?;
         self.until("new looks", id, 5, |s, _| s.game().me.appearance.as_ref().is_some_and(|a| a.gender == 1 && a.colours == [3, 2, 1, 4, 5]))?;
@@ -73,7 +78,7 @@ impl Player {
         self.until("dialogue", id, 40, |s, _| s.game().ui.chat.is_some())
     }
 
-    fn act<T>(&mut self, id: SessionId, action: impl FnOnce(&mut Session) -> T) -> Result<T> {
+    pub fn act<T>(&mut self, id: SessionId, action: impl FnOnce(&mut Session) -> T) -> Result<T> {
         self.messages.entry(id).or_default().clear();
         Ok(action(self.driver.session_mut(id).ok_or("no session")?))
     }
