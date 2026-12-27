@@ -6,6 +6,7 @@ config spot 324 7bf7ecbd
 config varbit 179 910820a4
 config idk 82 3cd3d3af
 config interface 11942 535441f0
+scripts 1650 f8ad31e9
 zone 234 603 c4299cc3 ef4e93dc c2fbb40c e1a4a95a 86 65ca8aa2
 zone 259 582 4e974b29 1df97be7 f986d354 e1a4a95a 82 7b823bce
 zone 264 580 8632b649 db625015 c1bbeb48 5b922a10 65 53e4841b

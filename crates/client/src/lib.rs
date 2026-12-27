@@ -9,6 +9,7 @@ mod game;
 mod motion;
 mod path;
 mod prot;
+mod script;
 mod session;
 mod ui;
 

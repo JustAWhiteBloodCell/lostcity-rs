@@ -384,29 +384,31 @@ impl Game {
     }
 }
 
+/// Experience needed for level 2 and up.
+pub(crate) const XP: [i32; 99] = {
+    // 300 * 2^(level / 7), truncated together with the level, as the client computes it.
+    let mut table = [0; 99];
+    let (mut i, mut total) = (0, 0i64);
+    while i < table.len() {
+        let level = i as u32 + 1;
+        // 2^(1/7) in 1.62 fixed point is precise enough to truncate every term correctly.
+        const ROOT: u128 = 5_091_714_173_301_814_673;
+        let mut power: u128 = 1 << 62;
+        let mut k = 0;
+        while k < level % 7 {
+            power = (power * ROOT) >> 62;
+            k += 1;
+        }
+        total += level as i64 + ((300u128 * (power << (level / 7))) >> 62) as i64;
+        table[i] = (total / 4) as i32;
+        i += 1;
+    }
+    table
+};
+
 /// Level reached at an amount of experience.
 pub(crate) fn level_for(xp: i32) -> u8 {
-    const XP: [i32; 98] = {
-        // 300 * 2^(level / 7), truncated together with the level, as the client computes it.
-        let mut table = [0; 98];
-        let (mut i, mut total) = (0, 0i64);
-        while i < 98 {
-            let level = i as u32 + 1;
-            // 2^(1/7) in 1.62 fixed point is precise enough to truncate every term correctly.
-            const ROOT: u128 = 5_091_714_173_301_814_673;
-            let mut power: u128 = 1 << 62;
-            let mut k = 0;
-            while k < level % 7 {
-                power = (power * ROOT) >> 62;
-                k += 1;
-            }
-            total += level as i64 + ((300u128 * (power << (level / 7))) >> 62) as i64;
-            table[i] = (total / 4) as i32;
-            i += 1;
-        }
-        table
-    };
-    XP.partition_point(|&need| xp >= need) as u8 + 1
+    XP[..98].partition_point(|&need| xp >= need) as u8 + 1
 }
 
 #[cfg(test)]

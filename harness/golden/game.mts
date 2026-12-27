@@ -130,6 +130,43 @@ const { ClientProt } = await load('io/ClientProt');
 const tryMove = new Function('BuildArea', 'CollisionMap', 'CollisionFlag', 'DirectionFlag', 'LocShape', 'ClientProt', (module as any).stripTypeScriptTypes(body) + '; return tryMove;')(
     BuildArea, CollisionMap, CollisionFlag, DirectionFlag, LocShape, ClientProt);
 
+// Every interface script, on the state that script.rs makes up.
+{
+    const lift = (name: string) => {
+        const from = source.indexOf(`    private ${name}(`);
+        return (module as any).stripTypeScriptTypes(source.slice(from, source.indexOf('\n    }\n', from) + 7).replace('private ', 'function '));
+    };
+    const Skills = await get('client/Skills');
+    const n = Array.from({ length: 25 }, (_, i) => i);
+    const skillxp: number[] = [];
+    for (let i = 0, acc = 0; i < 99; i++) {
+        acc += Math.trunc(i + 1 + Math.pow(2, (i + 1) / 7) * 300);
+        skillxp.push(Math.trunc(acc / 4));
+    }
+    const Client = { memServer: true, skillxp, readbit: Array.from({ length: 32 }, (_, i) => (i === 31 ? -1 : 2 ** (i + 1) - 1)) };
+    const [getIfActive, getIfVar] = ['getIfActive', 'getIfVar'].map(f =>
+        new Function('IfType', 'ObjType', 'VarBitType', 'Client', 'Skills', `${lift(f)}; return ${f};`)(IfType, ObjType, VarBitType, Client, Skills));
+    const state: any = {
+        getIfVar, runenergy: 77, runweight: -12, mapBuildBaseX: 3222, mapBuildBaseZ: 3218, localPlayer: { combatLevel: 88, x: 0, z: 0 },
+        statXP: n.map(i => i * 12345), statEffectiveLevel: n.map(i => ((i * 7) % 99) + 1), statBaseLevel: n.map(i => ((i * 13) % 99) + 1),
+        var: Array.from({ length: 4000 }, (_, i) => Math.imul(i, 0x9e3779b1))
+    };
+    const coms = IfType.list.filter((c: any) => c?.scripts);
+    for (const script of coms.flatMap((c: any) => c.scripts)) {
+        for (let i = 0; i < script.length; ) {
+            const inv = IfType.list[script[i + 1]];
+            if ((script[i] === 4 || script[i] === 10) && i + 2 < script.length && inv?.linkObjType?.length) {
+                const obj = script[i + 2], slot = obj % inv.linkObjType.length;
+                [inv.linkObjType[slot], inv.linkObjNumber[slot]] = [obj + 1, (obj % 1000) + 1];
+            }
+            i += [4, 10, 13].includes(script[i]) ? 3 : [1, 2, 3, 5, 6, 7, 14, 20].includes(script[i]) ? 2 : 1;
+        }
+    }
+    const lines = coms.map((c: any) => [c.id, getIfActive.call(state, c) ? 1 : 0, ...c.scripts.map((_: any, i: number) => getIfVar.call(state, c, i))].join(' ') + '\n');
+    out.push(`scripts ${lines.length} ${crc(lines.join(''))}`);
+    if (process.env.DUMP) fs.writeFileSync(`${process.env.DUMP}/scripts.ts.txt`, lines.join(''));
+}
+
 // The same generator as in golden.rs.
 let seed = 0x2545f491;
 function below(n: number): number {
