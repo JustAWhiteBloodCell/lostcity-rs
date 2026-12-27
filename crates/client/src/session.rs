@@ -305,7 +305,8 @@ impl Session {
     fn respond(&mut self, code: u8, now_ms: u64) {
         match code {
             2 => {
-                *self.game = Game::new(&self.assets);
+                let revision = self.game.loc_revision + 1;
+                *self.game = Game { loc_revision: revision, ..Game::new(&self.assets) };
                 self.stage = Stage::Welcome;
             }
             15 => self.enter(now_ms),

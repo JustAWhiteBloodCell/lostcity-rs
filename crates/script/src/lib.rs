@@ -57,6 +57,8 @@ pub struct Bot {
     inbox: Inbox,
     /// Kinds of events that the script asked for.
     heard: Rc<RefCell<HashSet<String>>>,
+    /// Why code was put aside for running too long, until something hears of it.
+    late: Rc<RefCell<Option<String>>>,
     tick: u64,
     /// The tick that something in the script waits for. Before it, there is nothing to run.
     wake: u64,
@@ -128,10 +130,10 @@ impl Bot {
         let hear = heard.clone();
         native.set("listen", lua.create_function(move |_, event: String| Ok(hear.borrow_mut().insert(event)))?)?;
         lua.set_app_data(shared.clone());
-        let start = deadline.clone();
+        let (start, put_aside) = (deadline.clone(), late.clone());
         // Why the script that ran last was put aside. Whatever runs next gets the full time.
         native.set("late", lua.create_function(move |_, (): ()| {
-            let why = late.borrow_mut().take();
+            let why = put_aside.borrow_mut().take();
             if why.is_some() {
                 start.set(Instant::now() + PATIENCE);
             }
@@ -158,7 +160,7 @@ impl Bot {
             }
         };
         let handle = prelude.call((native, main))?;
-        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, tick: 0, wake: 0, status: Status::Waiting })
+        Ok(Bot { shared, name: name.to_owned(), lua, handle, deadline, inbox, heard, late, tick: 0, wake: 0, status: Status::Waiting })
     }
 
     pub fn status(&self) -> &Status {
@@ -183,10 +185,11 @@ impl Bot {
         let result = match event {
             Event::Tick => {
                 self.tick += 1;
-                if self.tick < self.wake && self.inbox.borrow().is_empty() {
+                let mail = !self.inbox.borrow().is_empty();
+                if self.tick < self.wake && !mail {
                     return;
                 }
-                self.call(session, ("tick", self.tick))
+                self.call(session, ("tick", self.tick, mail))
             }
             Event::Message(m) => self.message(m).and_then(|m| self.call(session, ("chat", tick, m))),
             Event::Stat(skill) if hears("stat") => self.call(session, ("stat", tick, *skill)),
@@ -233,10 +236,15 @@ impl Bot {
     /// Returns whether the script goes on, and from which tick.
     fn call(&self, session: &mut Session, what: impl IntoLuaMulti) -> mlua::Result<(bool, u64)> {
         self.deadline.set(Instant::now() + PATIENCE);
-        self.lua.scope(|scope| {
+        let next = self.lua.scope(|scope| {
             self.lua.set_named_registry_value(SESSION, scope.create_any_userdata_ref_mut(session)?)?;
             self.handle.call(what)
-        })
+        })?;
+        // Code in a coroutine of the script's own, which knows nothing of that.
+        match self.late.take() {
+            Some(why) => Err(mlua::Error::runtime(why)),
+            None => Ok(next),
+        }
     }
 }
 

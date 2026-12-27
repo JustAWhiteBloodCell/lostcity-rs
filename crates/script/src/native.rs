@@ -7,7 +7,7 @@ use crate::{
 };
 use lc_cache::{CollisionMap, config::ObjType};
 use lc_client::{Entity, Game, Goal, Item, Reach, Session, Verb};
-use mlua::{AnyUserData, Error, FromLua, FromLuaMulti, IntoLuaMulti, Lua, Result, Table, Value};
+use mlua::{AnyUserData, Error, FromLua, FromLuaMulti, IntoLuaMulti, Lua, MultiValue, Result, Table, Value, Variadic};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -29,7 +29,16 @@ fn with<R>(lua: &Lua, act: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> 
 
 /// The searches of a bot. The prelude knows them by their place here.
 #[derive(Default)]
-struct Queries(Vec<Query>);
+struct Queries(Vec<(Query, Option<Kept>)>);
+
+/// The last answer to a search for locs. They hardly ever change, so it often still holds.
+#[derive(Clone)]
+struct Kept {
+    survey: Rc<Surveyor>,
+    revision: u64,
+    must_reach: bool,
+    best: Option<Row>,
+}
 
 type Name = (Option<String>, bool);
 
@@ -53,12 +62,12 @@ fn query(lua: &Lua, s: &mut Session, (kind, name, case, option, option_case): (S
         lua.set_app_data(Queries::default());
     }
     let mut queries = lua.app_data_mut::<Queries>().ok_or_else(|| Error::runtime("no searches"))?;
-    queries.0.push(query);
+    queries.0.push((query, None));
     Ok(queries.0.len() - 1)
 }
 
 fn known(lua: &Lua, query: usize) -> Result<Query> {
-    lua.app_data_ref::<Queries>().and_then(|q| q.0.get(query).cloned()).ok_or_else(|| Error::runtime("no such search"))
+    lua.app_data_ref::<Queries>().and_then(|q| q.0.get(query).map(|q| q.0.clone())).ok_or_else(|| Error::runtime("no such search"))
 }
 
 /// What to do to a target: which kind of thing, and its number.
@@ -92,6 +101,7 @@ fn options(lua: &Lua, ops: &[Option<Box<str>>]) -> Result<Table> {
 /// Tells how far things are and whether there is a way to them.
 struct Surveyor {
     base: (i32, i32),
+    level: u8,
     me: (i32, i32),
     /// Holding on to this makes any change to it go to a copy.
     map: Arc<CollisionMap>,
@@ -108,11 +118,11 @@ impl Surveyor {
         if lua.app_data_ref::<Survey>().is_none() {
             lua.set_app_data(Survey(RefCell::default()));
         }
-        let make = || Rc::new(Surveyor { base: game.base, me, map: map.clone(), reach: OnceCell::new() });
+        let make = || Rc::new(Surveyor { base: game.base, level: game.level, me, map: map.clone(), reach: OnceCell::new() });
         let Some(last) = lua.app_data_ref::<Survey>() else { return make() };
         let mut last = last.0.borrow_mut();
         match &*last {
-            Some(s) if (s.me, s.base) == (me, game.base) && Arc::ptr_eq(&s.map, map) => s.clone(),
+            Some(s) if (s.me, s.base, s.level) == (me, game.base, game.level) && Arc::ptr_eq(&s.map, map) => s.clone(),
             _ => last.insert(make()).clone(),
         }
     }
@@ -127,48 +137,50 @@ impl Surveyor {
     }
 }
 
-/// Something found, before anything is made of it for Lua.
-struct Found<'a, T> {
-    thing: T,
+/// What the prelude makes a table of: an id, a tile, the distance, whether it can be reached, and what
+/// else there is to know about such things. Numbers get into Lua much faster than anything else.
+type Row = [i64; 12];
+
+struct Found<'a> {
+    id: u16,
     name: &'a str,
-    ops: &'a [Option<Box<str>>],
     tile: (i32, i32),
     goal: Goal,
+    more: [i64; 7],
 }
 
-/// Makes tables, nearest first. Or, given whether it has to be reachable, just that of the best: with
-/// the shortest name, then one that can be reached, then the nearest. Nothing if none are found.
-fn grant<'a, T>(lua: &Lua, game: &Game, found: impl Iterator<Item = Found<'a, T>>, one: Option<bool>, describe: impl Fn(&Table, &T) -> Result<()>) -> Result<Value> {
-    let mut found = found.peekable();
-    if found.peek().is_none() {
-        return Ok(Value::Nil);
+enum Answer {
+    Best(Option<Row>),
+    All(Vec<Row>),
+}
+
+impl IntoLuaMulti for Answer {
+    fn into_lua_multi(self, lua: &Lua) -> Result<MultiValue> {
+        match self {
+            Answer::Best(Some(row)) => Ok(row.into_iter().map(Value::Integer).collect()),
+            Answer::All(rows) if !rows.is_empty() => lua.create_sequence_from(rows.into_iter().flatten())?.into_lua_multi(lua),
+            _ => Ok(MultiValue::new()),
+        }
     }
-    let survey = Surveyor::of(lua, game);
-    let make = |f: &Found<T>, reachable: bool| {
-        let table = lua.create_table_with_capacity(0, 20)?;
-        table.raw_set("name", f.name)?;
-        table.raw_set("x", f.tile.0)?;
-        table.raw_set("z", f.tile.1)?;
-        table.raw_set("distance", survey.distance(f.tile))?;
-        table.raw_set("reachable", reachable)?;
-        table.raw_set("optionsWithIndex", options(lua, f.ops)?)?;
-        describe(&table, &f.thing)?;
-        Ok::<_, Error>(table)
+}
+
+/// Answers with everything, nearest first. Or, given whether it has to be reachable, just the best:
+/// with the shortest name, then one that can be reached, then the nearest.
+fn answer<'a>(survey: &Surveyor, found: impl Iterator<Item = Found<'a>>, best: Option<bool>) -> Answer {
+    let row = |f: &Found, reachable: bool| {
+        let [a, b, c, d, e, g, h] = f.more;
+        [f.id.into(), f.tile.0.into(), f.tile.1.into(), survey.distance(f.tile).into(), reachable.into(), a, b, c, d, e, g, h]
     };
-    let Some(must_reach) = one else {
+    let Some(must_reach) = best else {
         let mut all: Vec<_> = found.collect();
         all.sort_by_key(|f| (survey.distance(f.tile), f.tile));
-        let list = lua.create_table_with_capacity(all.len(), 0)?;
-        for f in &all {
-            list.raw_push(make(f, survey.reaches(f.tile, f.goal))?)?;
-        }
-        return Ok(Value::Table(list));
+        return Answer::All(all.iter().map(|f| row(f, survey.reaches(f.tile, f.goal))).collect());
     };
     // Only what beats the best so far is worth a look at whether it can be reached.
     let (mut near, mut any) = (None, None);
     for f in found {
         let rank = (f.name.chars().count(), survey.distance(f.tile), f.tile);
-        let beats = |best: &Option<(_, Found<T>)>| best.as_ref().is_none_or(|(b, _)| rank < *b);
+        let beats = |best: &Option<(_, Found)>| best.as_ref().is_none_or(|(b, _)| rank < *b);
         if beats(&near) && survey.reaches(f.tile, f.goal) {
             near = Some((rank, f));
         } else if near.is_none() && beats(&any) {
@@ -176,94 +188,106 @@ fn grant<'a, T>(lua: &Lua, game: &Game, found: impl Iterator<Item = Found<'a, T>
         }
     }
     let reachable = near.is_some();
-    near.or(any.filter(|_| !must_reach)).map_or(Ok(Value::Nil), |(_, f)| make(&f, reachable).map(Value::Table))
+    Answer::Best(near.or(any.filter(|_| !must_reach)).map(|(_, f)| row(&f, reachable)))
 }
 
 /// Looks for what a query names, and if there is nothing for what it literally names.
-fn seek(query: Query, look: impl Fn(&[u16]) -> Result<Value>) -> Result<Value> {
-    match (look(&query.ids)?, &query.literal) {
-        (Value::Nil, Some(ids)) => look(ids),
-        (found, _) => Ok(found),
+fn seek(query: &Query, look: impl Fn(&[u16]) -> Answer) -> Answer {
+    let found = look(&query.ids);
+    match &query.literal {
+        Some(ids) if matches!(&found, Answer::Best(None)) || matches!(&found, Answer::All(l) if l.is_empty()) => look(ids),
+        _ => found,
     }
 }
 
-/// A search by its number, and what [`grant`] needs to know.
+/// A search by its number, and what [`answer`] needs to know.
 type Search = (usize, Option<bool>);
 
 const NEXT_TO: Goal = Goal::Beside { width: 1, length: 1, blocked_sides: 0 };
 
-fn describe(table: &Table, e: &Entity, now: i64) -> Result<()> {
-    let known = e.total_health > 0;
-    table.set("hp", known.then_some(e.health))?;
-    table.set("maxHp", known.then_some(e.total_health))?;
-    table.set("healthPercent", known.then_some(e.health as f64 * 100.0 / e.total_health as f64))?;
-    table.set("inCombat", e.combat_until > now)?;
-    table.set("animId", e.anim)?;
-    table.set("spotanimId", e.spotanim.as_ref().map_or(-1, |s| s.id as i32))
+/// Hitpoints, those at full health, whether it fights, animation and effect.
+fn condition(e: &Entity, now: i64) -> [i64; 5] {
+    [e.health.into(), e.total_health.into(), (e.combat_until > now).into(), e.anim.into(), e.spotanim.as_ref().map_or(-1, |s| s.id.into())]
 }
 
-fn npcs(lua: &Lua, s: &mut Session, (query, one): Search) -> Result<Value> {
-    let (game, config) = (s.game(), &s.assets().config);
-    seek(known(lua, query)?, |ids| {
+fn npcs(lua: &Lua, s: &mut Session, (query, best): Search) -> Result<Answer> {
+    let (game, config, now) = (s.game(), &s.assets().config, s.cycle());
+    let survey = Surveyor::of(lua, game);
+    Ok(seek(&known(lua, query)?, |ids| {
         let found = game.npcs.iter().filter(|n| ids.binary_search(&n.kind).is_ok()).filter_map(|npc| {
-            let kind = config.npcs.get(npc.kind as usize)?;
-            Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: npc.entity.tile(), goal: NEXT_TO, thing: (npc, kind) })
+            let [hp, max, fights, anim, spot] = condition(&npc.entity, now);
+            let name = config.npcs.get(npc.kind as usize)?.name.as_deref()?;
+            Some(Found { id: npc.kind, name, tile: npc.entity.tile(), goal: NEXT_TO, more: [npc.index.into(), hp, max, fights, anim, spot, 0] })
         });
-        grant(lua, game, found, one, |table, (npc, kind)| {
-            table.raw_set("kind", "npc")?;
-            table.raw_set("id", npc.kind)?;
-            table.raw_set("index", npc.index)?;
-            table.raw_set("combatLevel", kind.vislevel.max(0))?;
-            table.raw_set("size", kind.size)?;
-            describe(table, &npc.entity, s.cycle())
-        })
-    })
+        answer(&survey, found, best)
+    }))
 }
 
-fn players(lua: &Lua, s: &mut Session, (): ()) -> Result<Value> {
-    let game = s.game();
+/// Their names come separately, in the same order.
+fn players(lua: &Lua, s: &mut Session, (): ()) -> Result<(Vec<i64>, Vec<String>)> {
+    let (game, now) = (s.game(), s.cycle());
+    let survey = Surveyor::of(lua, game);
     let found = game.players.iter().filter_map(|p| {
-        let looks = p.appearance.as_deref()?;
-        Some(Found { name: &looks.name, ops: &[], tile: p.entity.tile(), goal: NEXT_TO, thing: (p, looks) })
+        let ([hp, max, fights, anim, spot], looks) = (condition(&p.entity, now), p.appearance.as_deref()?);
+        let more = [hp, max, fights, anim, spot, looks.combat_level.into(), looks.headicons.into()];
+        Some(Found { id: p.index, name: &looks.name, tile: p.entity.tile(), goal: NEXT_TO, more })
     });
-    grant(lua, game, found, None, |table, (player, looks)| {
-        table.raw_set("kind", "player")?;
-        table.raw_set("index", player.index)?;
-        table.raw_set("combatLevel", looks.combat_level)?;
-        table.raw_set("headicons", looks.headicons)?;
-        describe(table, &player.entity, s.cycle())
-    })
+    let Answer::All(rows) = answer(&survey, found, None) else { return Ok(Default::default()) };
+    let name = |row: &Row| game.player(row[0] as u16).map_or(String::new(), |p| p.name().to_owned());
+    let names = rows.iter().map(name).collect();
+    Ok((rows.into_iter().flatten().collect(), names))
 }
 
-fn locs(lua: &Lua, s: &mut Session, (query, one): Search) -> Result<Value> {
+fn locs(lua: &Lua, s: &mut Session, (query, best): Search) -> Result<Answer> {
     let (game, config, shared) = (s.game(), &s.assets().config, shared(lua)?);
-    seek(known(lua, query)?, |ids| {
+    let survey = Surveyor::of(lua, game);
+    let kept = lua.app_data_ref::<Queries>().and_then(|q| q.0.get(query)?.1.clone());
+    if let (Some(kept), Some(must_reach)) = (kept, best)
+        && (kept.revision, kept.must_reach) == (game.loc_revision, must_reach)
+        && Rc::ptr_eq(&kept.survey, &survey)
+    {
+        return Ok(Answer::Best(kept.best));
+    }
+    let found = seek(&known(lua, query)?, |ids| {
         let found = shared.find_locs(game, config, ids).into_iter().filter_map(|(loc, shown)| {
             let (own, kind) = (config.locs.get(loc.id as usize)?, config.locs.get(shown as usize)?);
-            Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: (loc.x, loc.z), goal: Goal::of_loc(own, loc.shape, loc.angle), thing: loc })
+            let more = [loc.level.into(), loc.shape.into(), loc.angle.into(), shown.into(), 0, 0, 0];
+            Some(Found { id: loc.id, name: kind.name.as_deref()?, tile: (loc.x, loc.z), goal: Goal::of_loc(own, loc.shape, loc.angle), more })
         });
-        grant(lua, game, found, one, |table, loc| {
-            table.raw_set("id", loc.id)?;
-            table.raw_set("level", loc.level)?;
-            table.raw_set("shape", loc.shape)?;
-            table.raw_set("angle", loc.angle)
-        })
-    })
+        answer(&survey, found, best)
+    });
+    if let (Answer::Best(best), Some(must_reach)) = (&found, best)
+        && let Some(mut queries) = lua.app_data_mut::<Queries>()
+        && let Some((_, kept)) = queries.0.get_mut(query)
+    {
+        *kept = Some(Kept { survey, revision: game.loc_revision, must_reach, best: *best });
+    }
+    Ok(found)
 }
 
-fn ground_items(lua: &Lua, s: &mut Session, (query, one): Search) -> Result<Value> {
+fn ground_items(lua: &Lua, s: &mut Session, (query, best): Search) -> Result<Answer> {
     let (game, config) = (s.game(), &s.assets().config);
-    seek(known(lua, query)?, |ids| {
+    let survey = Surveyor::of(lua, game);
+    Ok(seek(&known(lua, query)?, |ids| {
         let here = game.ground_items.iter().filter(|i| i.level == game.level && ids.binary_search(&i.id).is_ok());
         let found = here.filter_map(|item| {
-            let kind = config.objs.get(item.id as usize)?;
-            Some(Found { name: kind.name.as_deref()?, ops: &kind.op, tile: (item.x, item.z), goal: Goal::Tile, thing: item })
+            let name = config.objs.get(item.id as usize)?.name.as_deref()?;
+            Some(Found { id: item.id, name, tile: (item.x, item.z), goal: Goal::Tile, more: [item.count.into(), 0, 0, 0, 0, 0, 0] })
         });
-        grant(lua, game, found, one, |table, item| {
-            table.raw_set("id", item.id)?;
-            table.raw_set("count", item.count)
-        })
-    })
+        answer(&survey, found, best)
+    }))
+}
+
+/// What all things of a type have in common: name, options, combat level and size.
+fn kind(lua: &Lua, s: &mut Session, (what, id): (String, usize)) -> Result<(Option<String>, Table, i32, i32)> {
+    let config = &s.assets().config;
+    let (name, ops, level, size): (_, &[_], _, _) = match what.as_str() {
+        "npcs" => config.npcs.get(id).map(|k| (&k.name, &k.op[..], k.vislevel.max(0), k.size)),
+        "locs" => config.locs.get(id).map(|k| (&k.name, &k.op[..], 0, 0)),
+        "held" => config.objs.get(id).map(|k| (&k.name, &k.iop[..], 0, 0)),
+        _ => config.objs.get(id).map(|k| (&k.name, &k.op[..], 0, 0)),
+    }.ok_or_else(|| Error::runtime("no such type"))?;
+    Ok((name.as_deref().map(str::to_owned), options(lua, ops)?, level, size))
 }
 
 /// Items in a component, with their slots and types.
@@ -272,22 +296,9 @@ fn held(s: &Session, component: u16) -> impl Iterator<Item = (usize, Item, &ObjT
     slots.filter_map(|(slot, item)| Some((slot, (*item)?, s.assets().config.objs.get(item.as_ref()?.id as usize)?)))
 }
 
-fn item_table(lua: &Lua, (slot, item, kind): (usize, Item, &ObjType)) -> Result<Table> {
-    let table = lua.create_table_with_capacity(0, 5)?;
-    table.raw_set("slot", slot)?;
-    table.raw_set("id", item.id)?;
-    table.raw_set("name", kind.name.as_deref())?;
-    table.raw_set("count", item.count)?;
-    table.raw_set("optionsWithIndex", options(lua, &kind.iop)?)?;
-    Ok(table)
-}
-
-fn items(lua: &Lua, s: &mut Session, component: u16) -> Result<Table> {
-    let list = lua.create_table()?;
-    for item in held(s, component) {
-        list.raw_push(item_table(lua, item)?)?;
-    }
-    Ok(list)
+/// Slots, ids and counts, one after the other.
+fn items(_: &Lua, s: &mut Session, component: u16) -> Result<Vec<i64>> {
+    Ok(held(s, component).flat_map(|(slot, item, _)| [slot as i64, item.id.into(), item.count.into()]).collect())
 }
 
 /// Items that a query names, and if there are none those that it literally names.
@@ -299,31 +310,21 @@ fn chosen<'a>(lua: &Lua, s: &'a Session, component: u16, query: usize) -> Result
 }
 
 /// The one with the shortest name.
-fn item(lua: &Lua, s: &mut Session, (component, query): (u16, usize)) -> Result<Option<Table>> {
+fn item(lua: &Lua, s: &mut Session, (component, query): (u16, usize)) -> Result<Option<Vec<i64>>> {
     let best = chosen(lua, s, component, query)?.min_by_key(|(_, _, kind)| kind.name.as_deref().map(|n| n.chars().count()));
-    best.map(|item| item_table(lua, item)).transpose()
+    Ok(best.map(|(slot, item, _)| vec![slot as i64, item.id.into(), item.count.into()]))
 }
 
 fn tally(lua: &Lua, s: &mut Session, (component, query): (u16, usize)) -> Result<i64> {
     Ok(chosen(lua, s, component, query)?.map(|(_, item, _)| item.count as i64).sum())
 }
 
-fn player(lua: &Lua, s: &mut Session, (): ()) -> Result<Table> {
-    let game = s.game();
-    let (table, (x, z), health) = (lua.create_table()?, game.me.entity.tile(), game.stats[3]);
-    table.set("name", game.me.name())?;
-    table.set("combatLevel", game.me.appearance.as_ref().map_or(0, |a| a.combat_level))?;
-    describe(&table, &game.me.entity, s.cycle())?;
-    table.set("hp", health.level)?;
-    table.set("maxHp", health.base)?;
-    table.set("isDead", health.level == 0)?;
-    for (key, value) in [("x", x), ("z", z), ("worldX", x), ("worldZ", z), ("level", game.level as i32)] {
-        table.set(key, value)?;
-    }
-    table.set("runEnergy", game.run_energy)?;
-    table.set("runWeight", game.run_weight)?;
-    table.set("moving", game.destination.is_some())?;
-    Ok(table)
+fn player(_: &Lua, s: &mut Session, (): ()) -> Result<Variadic<i64>> {
+    let (game, health) = (s.game(), s.game().stats[3]);
+    let ((x, z), [now, max, fights, anim, spot]) = (game.me.entity.tile(), condition(&game.me.entity, s.cycle()));
+    let level = game.me.appearance.as_ref().map_or(0, |a| a.combat_level);
+    let values = [x.into(), z.into(), game.level.into(), health.level.into(), health.base.into(), now, max, fights, anim, spot];
+    Ok(values.into_iter().chain([game.run_energy.into(), game.run_weight.into(), game.destination.is_some().into(), level.into()]).collect())
 }
 
 fn skills(lua: &Lua, s: &mut Session, (): ()) -> Result<Table> {
@@ -404,6 +405,7 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
         table.set(name, lua.create_function(move |lua, args: A| with(lua, |s| act(lua, s, args)))?)
     }
     let t = &table;
+    add(lua, t, "kind", kind)?;
     add(lua, t, "npcs", npcs)?;
     add(lua, t, "players", players)?;
     add(lua, t, "locs", locs)?;
@@ -413,6 +415,7 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
     add(lua, t, "item", item)?;
     add(lua, t, "tally", tally)?;
     add(lua, t, "player", player)?;
+    add(lua, t, "display", |_, s, (): ()| Ok(s.game().me.name().to_owned()))?;
     add(lua, t, "moving", |_, s, (): ()| Ok(s.game().destination.is_some()))?;
     add(lua, t, "skills", skills)?;
     add(lua, t, "skill", skill)?;
@@ -452,9 +455,6 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
     let (s, me) = (shared.clone(), own);
     table.set("send", lua.create_function(move |_, (to, data): (Option<String>, Data)| Ok(s.bus.send(&me, to.as_deref(), &data)))?)?;
     table.set("mail", lua.create_function(move |lua, (): ()| {
-        if inbox.borrow().is_empty() {
-            return Ok(None);
-        }
         let list = lua.create_table()?;
         for (from, message) in inbox.take() {
             let mail = lua.create_table()?;
@@ -462,7 +462,7 @@ pub fn functions(lua: &Lua, shared: &Rc<Shared>, name: &str, inbox: Inbox) -> Re
             mail.set("message", message)?;
             list.push(mail)?;
         }
-        Ok(Some(list))
+        Ok(list)
     })?)?;
     let s = shared.clone();
     table.set("get", lua.create_function(move |_, key: String| Ok(s.bus.get(&key)))?)?;

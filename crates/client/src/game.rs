@@ -198,6 +198,8 @@ pub struct Game {
     /// Starts as the scene's and is copied per level when something changes.
     pub collision: [Arc<CollisionMap>; 4],
     pub loc_changes: Vec<LocChange>,
+    /// Goes up whenever [`Game::locs`] or what they show as may have changed.
+    pub loc_revision: u64,
     pub ground_items: Vec<GroundItem>,
     pub projectiles: Vec<Projectile>,
     pub map_anims: Vec<MapAnim>,
@@ -246,6 +248,7 @@ impl Game {
             scene: None,
             collision: std::array::from_fn(|_| empty.clone()),
             loc_changes: Vec::new(),
+            loc_revision: 0,
             ground_items: Vec::new(),
             projectiles: Vec::new(),
             map_anims: Vec::new(),
@@ -339,6 +342,7 @@ impl Game {
 
     /// Records a change of one layer of a tile, replacing an earlier one once it starts.
     pub(crate) fn change_loc(&mut self, mut change: LocChange, now: i64, config: &Configs) {
+        self.loc_revision += 1;
         self.loc_changes.retain(|c| c.applied || c.key() != change.key());
         if change.start <= now {
             self.start_change(&mut change, config);
@@ -378,6 +382,7 @@ impl Game {
                 i += 1;
                 continue;
             }
+            self.loc_revision += 1;
             if change.applied
                 && let (Some(scene), Some((x, z))) = (self.scene.clone(), self.to_local(change.x, change.z))
             {
@@ -422,6 +427,7 @@ impl Game {
 
     /// Switches to a loaded scene. Permanent changes carry over, timed ones are dropped.
     pub(crate) fn enter_scene(&mut self, scene: Arc<Scene>, config: &Configs) {
+        self.loc_revision += 1;
         self.collision = scene.collision.clone();
         self.scene = Some(scene);
         self.projectiles.clear();

@@ -67,6 +67,7 @@ fn mistakes_end_scripts_with_a_place() {
     assert!(why.contains("test.lua:3") && !why.contains("prelude:"), "{why}");
     assert!(fails("while true do end").contains("too long"));
     assert!(fails("while true do pcall(function() while true do end end) end").contains("too long"));
+    assert!(fails("coroutine.wrap(function() while true do end end)() sdk.waitForTicks(9)").contains("too long"));
     assert!(fails("string.gsub('x', 'x', function() while true do end end)").contains("too long"));
     assert!(fails("local t = {} while true do t[#t + 1] = ('x'):rep(1000) .. #t end").contains("memory"));
     assert!(fails("sdk.findNearbyNpc('(((')").contains("pattern"));

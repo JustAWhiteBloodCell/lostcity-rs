@@ -218,6 +218,7 @@ impl Session {
             };
             if let (Some(new), Some(v)) = (new, self.game.varps.get_mut(varp as usize)) {
                 *v = new;
+                self.game.loc_revision += 1;
             }
         }
         true

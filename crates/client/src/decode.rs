@@ -238,6 +238,7 @@ impl Session {
                 for i in 0..g.varps.len() {
                     if g.varps[i] != g.varps_server[i] {
                         g.varps[i] = g.varps_server[i];
+                        g.loc_revision += 1;
                         self.events.push_back(Event::Varp(i as u16));
                     }
                 }
@@ -301,6 +302,7 @@ impl Session {
                 let inside = |x: i32, z: i32| (bx..bx + 104).contains(&x) && (bz..bz + 104).contains(&z);
                 g.ground_items.retain(|i| inside(i.x, i.z));
                 g.loc_changes.retain(|c| inside(c.x, c.z));
+                g.loc_revision += 1;
             }
             UPDATE_ZONE_PARTIAL_FOLLOWS => g.zone = (r.g1(), r.g1()),
             UPDATE_ZONE_FULL_FOLLOWS => {
@@ -333,6 +335,7 @@ impl Session {
         *server = value;
         if g.varps[varp as usize] != value {
             g.varps[varp as usize] = value;
+            g.loc_revision += 1;
             self.events.push_back(Event::Varp(varp as u16));
         }
     }

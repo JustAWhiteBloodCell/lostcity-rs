@@ -88,13 +88,65 @@ local function optionOf(thing, wanted)
     end
 end
 
+-- Names and options belong to types. This forgets those that have not been of use for a while.
+local kinds = {}
+for _, what in ipairs({ "npcs", "locs", "objs", "held" }) do kinds[what] = setmetatable({}, { __mode = "v" }) end
+local function kindOf(what, id)
+    local known = kinds[what][id]
+    if not known then
+        local name, options, combat, size = native.kind(what, id)
+        known = { name = name, options = options, combat = combat, size = size }
+        kinds[what][id] = known
+    end
+    return known
+end
+
+-- What native code finds comes as numbers. These make tables of them.
+local function makeNpc(id, x, z, distance, reachable, index, hp, max, fights, anim, spot)
+    local kind, known = kindOf("npcs", id), max > 0
+    return {
+        kind = "npc", id = id, name = kind.name, x = x, z = z, distance = distance, reachable = reachable == 1, index = index,
+        optionsWithIndex = kind.options, combatLevel = kind.combat, size = kind.size, hp = known and hp or nil, maxHp = known and max or nil,
+        healthPercent = known and hp * 100 / max or nil, inCombat = fights == 1, animId = anim, spotanimId = spot,
+    }
+end
+local function makePlayer(index, x, z, distance, reachable, hp, max, fights, anim, spot, combat, icons)
+    local known = max > 0
+    return {
+        kind = "player", index = index, x = x, z = z, distance = distance, reachable = reachable == 1, optionsWithIndex = {},
+        combatLevel = combat, headicons = icons, hp = known and hp or nil, maxHp = known and max or nil,
+        healthPercent = known and hp * 100 / max or nil, inCombat = fights == 1, animId = anim, spotanimId = spot,
+    }
+end
+local function makeLoc(id, x, z, distance, reachable, level, shape, angle, shown)
+    local kind = kindOf("locs", shown)
+    return {
+        id = id, name = kind.name, x = x, z = z, level = level, distance = distance, reachable = reachable == 1,
+        optionsWithIndex = kind.options, shape = shape, angle = angle,
+    }
+end
+local function makeGroundItem(id, x, z, distance, reachable, count)
+    local kind = kindOf("objs", id)
+    return { id = id, name = kind.name, x = x, z = z, distance = distance, reachable = reachable == 1, count = count, optionsWithIndex = kind.options }
+end
+local function makeItem(slot, id, count)
+    local kind = kindOf("held", id)
+    return { slot = slot, id = id, name = kind.name, count = count, optionsWithIndex = kind.options }
+end
+local function makeAll(make, numbers, width)
+    local list = {}
+    for i = 1, numbers and #numbers or 0, width do list[#list + 1] = make(table.unpack(numbers, i, i + width - 1)) end
+    return list
+end
+
 -- `look` finds with an index. Functions have to see every name.
-local function finder(what, look)
+local function finder(what, look, make)
+    local function one(id, ...) return id and make(id, ...) or false end
     local function list(pattern)
         local id = search(what, pattern)
         local found = memo[id * 4]
         if not found then
-            found = look(id) or {}
+            found = makeAll(make, look(id), 12)
             memo[id * 4] = found
         end
         return found
@@ -120,7 +172,7 @@ local function finder(what, look)
         local found = memo[key]
         if found == nil then
             -- nil cannot be kept, so false stands for it.
-            found = look(id, reachable) or false
+            found = one(look(id, reachable))
             memo[key] = found
         end
         return found or nil
@@ -137,10 +189,15 @@ local function where(list, key, value)
     for _, it in ipairs(list) do if it[key] == value then return it end end
 end
 
-sdk.getNearbyNpcs, sdk.findNearbyNpc, sdk.findNearbyNpcs = finder("npcs", native.npcs)
-sdk.getNearbyLocs, sdk.findNearbyLoc, sdk.findNearbyLocs = finder("locs", native.locs)
-sdk.getGroundItems, sdk.findGroundItem, sdk.findGroundItems = finder("items", native.groundItems)
-function sdk.getNearbyPlayers() return once("players", function() return native.players() or {} end) end
+sdk.getNearbyNpcs, sdk.findNearbyNpc, sdk.findNearbyNpcs = finder("npcs", native.npcs, makeNpc)
+sdk.getNearbyLocs, sdk.findNearbyLoc, sdk.findNearbyLocs = finder("locs", native.locs, makeLoc)
+sdk.getGroundItems, sdk.findGroundItem, sdk.findGroundItems = finder("objs", native.groundItems, makeGroundItem)
+function sdk.getNearbyPlayers() return once("players", function()
+    local numbers, names = native.players()
+    local list = makeAll(makePlayer, numbers, 12)
+    for i, p in ipairs(list) do p.name = names[i] end
+    return list
+end) end
 function sdk.findNearbyPlayer(pattern, options) return best(named(sdk.getNearbyPlayers(), pattern), options) end
 function sdk.getNearbyNpc(index) return where(sdk.getNearbyNpcs(), "index", index) end
 function sdk.getNearbyLoc(x, z, id)
@@ -148,12 +205,13 @@ function sdk.getNearbyLoc(x, z, id)
 end
 
 local function holder(what, component)
-    local function all() return once(what, native.items, component) end
+    local function all() return once(what, function() return makeAll(makeItem, native.items(component), 3) end) end
     local function at(slot) return where(all(), "slot", slot) end
     local function find(pattern)
         if type(pattern) == "function" then return best(named(all(), pattern)) end
         if pattern == nil then parts(pattern) end
-        return native.item(component, search("objs", pattern))
+        local found = native.item(component, search("objs", pattern))
+        return found and makeItem(found[1], found[2], found[3]) or nil
     end
     local function tally(pattern)
         if type(pattern) ~= "function" then return native.tally(component, search("objs", pattern)) end
@@ -166,7 +224,17 @@ end
 sdk.getInventory, sdk.getInventoryItem, sdk.findInventoryItem, sdk.countInventoryItems = holder("backpack", native.BACKPACK)
 sdk.getEquipment, sdk.getEquipmentItem, sdk.findEquipmentItem = holder("worn", native.WORN)
 
-function sdk.getPlayer() return native.player() end
+local display
+local function me()
+    if (display or "") == "" then display = native.display() end
+    local x, z, level, hp, max, health, full, fights, anim, spot, energy, weight, moving, combat = native.player()
+    return {
+        name = display, combatLevel = combat, x = x, z = z, worldX = x, worldZ = z, level = level, hp = hp, maxHp = max, isDead = hp == 0,
+        healthPercent = full > 0 and health * 100 / full or nil, inCombat = fights == 1, animId = anim, spotanimId = spot,
+        runEnergy = energy, runWeight = weight, moving = moving == 1,
+    }
+end
+sdk.getPlayer = me
 function sdk.getSkills() return once("skills", native.skills) end
 function sdk.getSkill(name)
     name = name:lower()
@@ -255,7 +323,8 @@ function sdk.logout() return answer(native.logout(), "log out") end
 -- Waiting. The coroutine that waits goes on at a later tick: the next, or the one it says.
 local function wait(til)
     if not coroutine.isyieldable() then error("cannot wait here", 3) end
-    coroutine.yield(til)
+    -- Never nothing: that is what a script yields that was put aside for running too long.
+    coroutine.yield(til or 0)
 end
 function sdk.waitForTicks(n)
     local til = tick + (n or 1)
@@ -351,7 +420,7 @@ function bot.walkTo(x, z, tolerance, options)
     local last = tick + math.ceil((options and options.timeout or 120000) / TICK)
     local still, px, pz = 0, nil, nil
     while tick < last do
-        local me = native.player()
+        local me = me()
         if math.max(math.abs(me.x - x), math.abs(me.z - z)) <= tolerance then return sent(true, "Arrived") end
         if me.isDead then return sent(false, "Died on the way", "died") end
         still = (me.x == px and me.z == pz) and still + 1 or 0
@@ -469,7 +538,7 @@ local function run(task)
     local ok, why
     if args then ok, why = coroutine.resume(task.thread, table.unpack(args, 1, args.n)) else ok, why = coroutine.resume(task.thread) end
     task.wake = ok and math.type(why) == "integer" and why or 0
-    local late = native.late()
+    local late = why == nil and native.late()
     if late then ok, why = false, late end
     if not ok then
         -- A bot that takes orders goes on; a program ends.
@@ -488,7 +557,7 @@ return function(event, now, value, more)
     tick = now
     if event == "tick" then
         if next(memo) ~= nil then memo = {} end
-        local mails = native.mail()
+        local mails = value and native.mail()
         for _, mail in ipairs(mails or {}) do
             inbox[#inbox + 1] = mail
             if #inbox > 1000 then table.remove(inbox, 1) end
