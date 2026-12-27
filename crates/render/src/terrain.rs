@@ -10,8 +10,8 @@ const STRIDE: usize = SIZE + 1;
 
 /// Tile flags.
 const LINK_BELOW: u8 = 2;
-const VISIBLE_BELOW: u8 = 8;
-const HIGH_DETAIL_ONLY: u8 = 16;
+pub(crate) const VISIBLE_BELOW: u8 = 8;
+pub(crate) const HIGH_DETAIL_ONLY: u8 = 16;
 
 /// One value per level and tile (or tile corner), indexed `[level][x][z]`.
 #[derive(Debug, Clone, PartialEq, Eq)]

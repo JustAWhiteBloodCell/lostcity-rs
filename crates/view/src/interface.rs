@@ -397,7 +397,7 @@ pub(crate) fn animate(assets: &Assets, game: &Game, frames: &mut HashMap<u16, Fr
         if count == 0 {
             continue;
         }
-        let delay = |i: i32| seq.frames.get(i as usize).map_or(1, |f| f.delay);
+        let delay = |i: i32| assets.config.delay(seq, i);
         let frame = frames.entry(child.id).or_default();
         frame.cycle += elapsed;
         while frame.cycle > delay(frame.index) {

@@ -14,6 +14,7 @@ mod canvas;
 mod draw;
 mod font;
 mod ground;
+mod map;
 mod mobile;
 mod model;
 mod occlude;

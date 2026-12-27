@@ -342,11 +342,10 @@ fn fill_runs(dst: &mut [u32], run: usize, mut next: impl FnMut() -> u32) {
         dst.iter_mut().for_each(|p| *p = next());
         return;
     }
-    let mut chunks = dst.chunks_exact_mut(4);
-    for chunk in &mut chunks {
+    let (chunks, rest) = dst.as_chunks_mut::<4>();
+    for chunk in chunks {
         chunk.fill(next());
     }
-    let rest = chunks.into_remainder();
     if !rest.is_empty() {
         rest.fill(next());
     }

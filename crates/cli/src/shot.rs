@@ -76,7 +76,10 @@ impl Studio {
                 models.add_anims(&data);
             }
         })?;
-        Ok(Studio { view: View::new(art, models.clone()), models, service })
+        driver.assets().config.set_frame_delays(models.frame_delays());
+        let mut view = View::new(art, models.clone());
+        view.set_random(|| 0.5);
+        Ok(Studio { view, models, service })
     }
 
     /// Repeats a drawing until it no longer lacks any models.
@@ -116,7 +119,9 @@ pub fn run(world: &World, files: &Files, driver: Driver, name: &str, script: &[&
             "close" => p.act(id, Session::close_modal)?,
             "shot" => {
                 let session = p.driver.session_mut(id).ok_or("no session")?;
-                studio.draw(&assets, |v| drop(v.draw(session).len()))?;
+                studio.draw(&assets, |v| {
+                    v.draw(session);
+                })?;
                 fs::write(rest, png(WIDTH, HEIGHT, studio.view.screen()))?;
             }
             "interface" => {

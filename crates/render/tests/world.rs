@@ -27,14 +27,18 @@ struct Game {
     config: Configs,
     index: FileIndex,
     maps: CacheFiles,
+    landmarks: Vec<IndexedSprite>,
 }
 
-fn random_loc(r: &mut Rng, config: &Configs) -> (u16, u8) {
+fn random_loc(r: &mut Rng, config: &Configs, wanted: Option<u8>) -> (u16, u8) {
     loop {
         let id = r.range(0, config.locs.len() as i32) as u16;
         let kind = &config.locs[id as usize];
         if !kind.models.is_empty() {
-            return (id, if kind.has_shapes { kind.models[r.range(0, kind.models.len() as i32) as usize].1 } else { 10 });
+            let shape = if kind.has_shapes { kind.models[r.range(0, kind.models.len() as i32) as usize].1 } else { 10 };
+            if wanted.is_none_or(|w| w == shape) {
+                return (id, shape);
+            }
         }
     }
 }
@@ -53,7 +57,7 @@ impl Game {
     }
 
     fn scene(&self, golden: &mut Golden, renderer: &mut Renderer, palette: &Palette, name: &str, place: usize) {
-        let Game { assets, config, .. } = self;
+        let Game { assets, config, landmarks, .. } = self;
         let (x, z, level) = PLACES[place];
         let zone = (x >> 3, z >> 3);
         let base = lc_cache::Scene::base_of(zone);
@@ -74,6 +78,16 @@ impl Game {
         golden.check(&format!("{name}/heights"), grid(105).map(|(l, x, z)| world.relief.heights.get(l, x, z)));
         golden.check(&format!("{name}/flags"), grid(104).map(|(l, x, z)| world.relief.flags.get(l, x, z) as i32));
 
+        let maps = |golden: &mut Golden, world: &World, when: &str| {
+            for level in 0..4 {
+                let map = world.draw_map(palette, config, level, landmarks);
+                golden.check(&format!("{name}/map/{when}/{level}"), map.pixels.iter().map(|&p| p as i32));
+                let symbols = world.map_functions(config, level).into_iter();
+                golden.check(&format!("{name}/symbols/{when}/{level}"), symbols.flat_map(|(f, x, z)| [f as i32, x as i32, z as i32]));
+            }
+        };
+        maps(golden, &world, "new");
+
         let objs = |world: &mut World, r: &mut Rng, count: i32| {
             for _ in 0..count {
                 let (x, z) = (r.range(20, 84) as u8, r.range(20, 84) as u8);
@@ -86,10 +100,10 @@ impl Game {
         for shot in 0..8 {
             let varps: Vec<i32> = (0..4000).map(|_| if shot & 1 == 1 { r.next() as i32 } else { 0 }).collect();
             if shot > 2 {
-                for _ in 0..60 {
+                for i in 0..80 {
                     let edge = r.range(0, 6) == 0;
                     let (x, z) = if edge { (r.range(0, 104), r.range(95, 104)) } else { (r.range(30, 74), r.range(30, 74)) };
-                    let (id, mut shape) = random_loc(&mut r, config);
+                    let (id, mut shape) = random_loc(&mut r, config, (i >= 60).then_some(2));
                     let mut layer = Layer::of_shape(shape);
                     let angle = r.range(0, 4) as u8;
                     if shape == 4 {
@@ -104,7 +118,13 @@ impl Game {
                         layer = Layer::ALL[r.range(0, 4) as usize];
                     }
                     let level = if r.range(0, 2) == 0 { level } else { r.range(0, 4) as u8 };
-                    world.change_loc(&mut Build { assets, config, cycle, random: &mut random }, (level, x as u8, z as u8), layer, new);
+                    let build = &mut Build { assets, config, cycle, random: &mut random };
+                    let tile = (level, x as u8, z as u8);
+                    world.change_loc(build, tile, layer, new);
+                    if r.range(0, 2) == 0 {
+                        let seq = cast.random_seq(&mut r, |s| s.frames.len() > 1) as u16;
+                        world.animate_loc(build, tile, Layer::of_shape(shape), shape, angle, seq);
+                    }
                 }
                 objs(&mut world, &mut r, 20);
             }
@@ -136,7 +156,7 @@ impl Game {
                     position(r, &mut m);
                     body.reaches = r.range(0, 2) == 0;
                     if r.range(0, 5) == 0 {
-                        let (id, shape) = random_loc(r, config);
+                        let (id, shape) = random_loc(r, config, None);
                         let angle = r.range(0, 4) as u8;
                         let mut near = |v: i32| ((v >> 7) + r.range(-2, 3)).clamp(0, 103);
                         let (x, z) = (near(m.x), near(m.z));
@@ -201,6 +221,7 @@ impl Game {
                 camera[2] += r.range(-60, 60);
             }
         }
+        maps(golden, &world, "changed");
         assert!(assets.take_wanted().is_empty());
     }
 }
@@ -211,7 +232,9 @@ fn scenes_match_the_reference() {
     else {
         return;
     };
-    let game = Game { assets, config, index: FileIndex::load(&list).unwrap(), maps };
+    let media = jag("media").unwrap();
+    let landmarks = (0..).map_while(|n| IndexedSprite::load(&media, "mapscene", n)).collect();
+    let game = Game { assets, config, index: FileIndex::load(&list).unwrap(), maps, landmarks };
     let mut golden = Golden::load("world.txt");
     for (palette, detail) in palettes.iter().zip(["high", "low"]) {
         let mut renderer = Renderer::default();

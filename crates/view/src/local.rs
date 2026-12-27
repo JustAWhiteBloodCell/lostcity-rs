@@ -62,6 +62,14 @@ pub(crate) struct Prompt {
     pub typed: String,
 }
 
+/// Shows where the player clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cross {
+    pub at: (i32, i32),
+    pub used: bool,
+    pub start: i64,
+}
+
 pub(crate) struct Local {
     /// Number of the world played on, counted from 10 as the friend list does.
     pub world: u8,
@@ -69,6 +77,7 @@ pub(crate) struct Local {
     /// The component under the mouse, per [`Area`].
     pub over: [Option<u16>; 3],
     pub drag: Option<Drag>,
+    pub cross: Option<Cross>,
     /// A slot that was just clicked, and for how many more cycles it shows that.
     pub pressed: Option<(Slot, i32)>,
     pub aim: Aim,
@@ -91,6 +100,7 @@ impl Default for Local {
             mouse: (0, 0),
             over: [None; 3],
             drag: None,
+            cross: None,
             pressed: None,
             aim: Aim::None,
             frames: HashMap::new(),

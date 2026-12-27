@@ -3,7 +3,9 @@ use crate::{
     icons::Models,
     interface::{self, Painter},
     local::Area,
+    overlays,
     panels::{self, CHAT_HEIGHT, MapView},
+    stage::{Stage, Tools},
 };
 use lc_client::Session;
 use lc_render::{Canvas, RenderAssets, Sprite};
@@ -35,6 +37,7 @@ const MODES: (i32, i32) = (0, 453);
 pub struct View {
     art: Arc<Art>,
     models: Models,
+    stage: Stage,
     local: Local,
     panes: Panes,
     screen: Vec<u32>,
@@ -42,7 +45,8 @@ pub struct View {
     drawn: i64,
     chat_scroll: i32,
     chat_height: i32,
-    camera: MapView,
+    /// Numbers from 0 up to 1, for camera shake and where animated locs start.
+    random: Box<dyn FnMut() -> f64 + Send>,
     map_image: Sprite,
     /// Interfaces that were open in the last frame, whose animations go on.
     open: Vec<u16>,
@@ -56,7 +60,23 @@ fn copy(screen: &mut [u32], from: &Canvas, (x, y): (i32, i32)) {
     }
 }
 
+/// Good enough to look random.
+fn noise() -> impl FnMut() -> f64 {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 32) as f64 / (1u64 << 32) as f64
+    }
+}
+
 impl View {
+    /// Replaces the source of random numbers, to get the same picture every time.
+    pub fn set_random(&mut self, random: impl FnMut() -> f64 + Send + 'static) {
+        self.random = Box::new(random);
+    }
+
     pub fn new(art: Arc<Art>, assets: Arc<RenderAssets>) -> Self {
         let like = |s: &lc_render::IndexedSprite| Canvas::new(s.frame.full_width, s.frame.full_height);
         let panes = Panes {
@@ -82,7 +102,8 @@ impl View {
             drawn: 0,
             chat_scroll: 0,
             chat_height: CHAT_HEIGHT + 1,
-            camera: MapView::default(),
+            stage: Stage::default(),
+            random: Box::new(noise()),
             map_image: Sprite::default(),
             open: Vec::new(),
             art,
@@ -105,6 +126,11 @@ impl View {
 
         let game = session.game();
         let ui = &game.ui;
+        let palette = self.models.palette.clone();
+        let render = self.models.assets.clone();
+        let mut tools = Tools { renderer: &mut self.models.renderer, palette: &palette, models: &render, random: &mut *self.random };
+        let ready = self.stage.draw(&mut self.panes.game, session, &mut tools, elapsed);
+        let stage = &self.stage;
         let mut nudges = Vec::new();
         let (art, local, models) = (&*self.art, &self.local, &mut self.models);
         let mut paint = |canvas: &mut Canvas, area: Area, draw: &mut dyn FnMut(&mut Painter)| {
@@ -114,11 +140,20 @@ impl View {
             nudges.extend(painter.nudge);
         };
 
-        self.panes.game.clear();
         paint(&mut self.panes.game, Area::Game, &mut |p| {
+            if !ready {
+                let font = &art.fonts[1];
+                font.draw_centred(p.canvas, "Loading - please wait.", 257, 151, 0);
+                font.draw_centred(p.canvas, "Loading - please wait.", 256, 150, 0xffffff);
+                return;
+            }
+            overlays::entities(p, stage);
+            overlays::private_messages(p);
+            overlays::cross(p, local);
             for root in [ui.overlay, ui.main].into_iter().flatten() {
                 p.root(root);
             }
+            overlays::status(p);
         });
         paint(&mut self.panes.side, Area::Side, &mut |p| {
             art.side_back.draw(p.canvas, 0, 0);
@@ -133,7 +168,7 @@ impl View {
                 *height = new;
             }
         });
-        panels::minimap(&mut self.panes.map, art, game, &assets.config, cycle, self.camera, &self.map_image, &[]);
+        panels::minimap(&mut self.panes.map, art, game, &assets.config, cycle, MapView { yaw: self.stage.camera.yaw }, &self.map_image, &[]);
         panels::tabs(&mut self.panes.top_tabs, art, game, cycle, false);
         panels::tabs(&mut self.panes.bottom_tabs, art, game, cycle, true);
         panels::chat_modes(&mut self.panes.modes, art, game);

@@ -1,11 +1,14 @@
 //! The original client's screen, drawn from a session. A session never depends on this.
 
 mod art;
+mod camera;
 mod icons;
 mod interface;
 mod local;
+mod overlays;
 mod panels;
 mod special;
+mod stage;
 mod view;
 
 pub use art::{Art, Missing};

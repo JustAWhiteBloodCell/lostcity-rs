@@ -1,6 +1,7 @@
 // Whole scenes: building them from map files, changing them, and drawing them with everything in it.
 import { Pix2D, Pix3D, Rng, cacheFile, canvas, jag, load, record, save, shot } from './env.mts';
 import { Client, ClientLocAnim, ClientNpc, ClientObj, ClientPlayer, ClientProj, LocType, MapSpotAnim, Model, NpcType, ObjType, SpotType, frameOf, move, player, randomSeq, textures } from './game.mts';
+import { Scene } from './client.mts';
 
 const World = (await load('dash3d/World')).default;
 const ClientBuild = (await load('client/ClientBuild')).default;
@@ -78,6 +79,16 @@ function scene(name: string, place: number, low: boolean): void {
     record(`${name}/heights`, groundh.flat().flatMap((a: Int32Array) => [...a]));
     record(`${name}/flags`, mapl.flat().flatMap((a: Uint8Array) => [...a]));
 
+    const client = new Scene(world, groundh, mapl);
+    const minimaps = (when: string) => {
+        for (let level = 0; level < 4; level++) {
+            const [pixels, functions] = client.map(level);
+            record(`${name}/map/${when}/${level}`, pixels);
+            record(`${name}/symbols/${when}/${level}`, functions);
+        }
+    };
+    minimaps('new');
+
     /** Client.getAvH */
     function height(sceneX: number, sceneZ: number, level: number): number {
         const tileX = sceneX >> 7;
@@ -136,12 +147,13 @@ function scene(name: string, place: number, low: boolean): void {
         }
     }
 
-    function randomLoc(): [number, number] {
+    function randomLoc(wanted = -1): [number, number] {
         for (;;) {
             const id = r.in(0, LocType.numDefinitions);
             const type = LocType.list(id);
             if (!type.model) continue;
             let shape = type.shape ? type.shape[r.in(0, type.shape.length)] : 10;
+            if (wanted !== -1 && shape !== wanted) continue;
             return [id, shape];
         }
     }
@@ -161,10 +173,10 @@ function scene(name: string, place: number, low: boolean): void {
     for (let shotNo = 0; shotNo < 8; shotNo++) {
         for (let i = 0; i < vars.length; i++) vars[i] = shotNo & 1 ? r.next() | 0 : 0;
         if (shotNo > 2) {
-            for (let i = 0; i < 60; i++) {
+            for (let i = 0; i < 80; i++) {
                 const edge = r.in(0, 6) === 0;
                 const [x, z] = edge ? [r.in(0, 104), r.in(95, 104)] : [r.in(30, 74), r.in(30, 74)];
-                let [id, shape] = randomLoc();
+                let [id, shape] = randomLoc(i < 60 ? -1 : 2);
                 let layer = LOC_SHAPE_TO_LAYER[shape];
                 const angle = r.in(0, 4);
                 if (shape === 4) shape = r.in(4, 9);
@@ -173,7 +185,9 @@ function scene(name: string, place: number, low: boolean): void {
                     id = -1;
                     layer = r.in(0, 4);
                 }
-                change(r.in(0, 2) === 0 ? level : r.in(0, 4), layer, x, z, id, shape, angle);
+                const on = r.in(0, 2) === 0 ? level : r.in(0, 4);
+                change(on, layer, x, z, id, shape, angle);
+                if (r.in(0, 2) === 0) client.animate(on, x, z, shape, angle, randomSeq(r, s => s.numFrames > 1));
             }
             objs(20);
         }
@@ -285,6 +299,7 @@ function scene(name: string, place: number, low: boolean): void {
             camZ += r.in(-60, 60);
         }
     }
+    minimaps('changed');
     if (clicks === 0 && !low) throw new Error(`${name} shows no ground`);
 }
 

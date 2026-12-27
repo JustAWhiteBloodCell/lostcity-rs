@@ -114,6 +114,11 @@ impl RenderAssets {
         }
     }
 
+    /// How long each frame of the animations added so far shows by default, by id.
+    pub fn frame_delays(&self) -> Box<[u16]> {
+        self.frames.iter().map(|f| f.get().map_or(0, |f| f.delay as u16)).collect()
+    }
+
     pub fn has_model(&self, id: u16) -> bool {
         self.models.get(id as usize).is_none_or(|m| m.get().is_some())
     }

@@ -128,6 +128,9 @@ for (const step of steps) {
         }
         await sleep(100);
     } else if (verb === 'shot') {
+        // Against bots, the original slowly drifts these around.
+        for (const k of ['macroCameraX', 'macroCameraZ', 'macroCameraAngle', 'macroMinimapAngle', 'macroMinimapZoom']) client[k] = 0;
+        [client.orbitCameraX, client.orbitCameraZ] = [client.localPlayer.x, client.localPlayer.z];
         client.redrawFrame = true;
         await sleep(100);
         const pixels = Uint32Array.from(screen, p => ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff));

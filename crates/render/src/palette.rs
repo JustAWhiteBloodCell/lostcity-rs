@@ -103,10 +103,7 @@ impl Palette {
         } else {
             image.trim();
         }
-        let mut palette: Vec<u32> = image.palette.iter().map(|&c| gamma(c, self.brightness)).collect();
-        for c in palette.iter_mut().skip(1).filter(|c| **c & TEXEL_MASK == 0) {
-            *c = 1; // keeps black opaque
-        }
+        let palette = self.texture_colours(&image);
         // Indices are signed in the original, so the upper half of a palette is out of reach.
         let lookup = |at: usize| {
             let i = image.pixels.get(at).copied().unwrap_or(0xff);
@@ -129,6 +126,23 @@ impl Palette {
 }
 
 impl Palette {
+    /// The palette of a texture at this brightness.
+    fn texture_colours(&self, image: &IndexedSprite) -> Vec<u32> {
+        let mut colours: Vec<u32> = image.palette.iter().map(|&c| gamma(c, self.brightness)).collect();
+        for c in colours.iter_mut().skip(1).filter(|c| **c & TEXEL_MASK == 0) {
+            *c = 1; // keeps black opaque
+        }
+        colours
+    }
+
+    /// What a texture looks like from afar: the mean of its palette, darkened. 0 if there is none.
+    pub(crate) fn texture_average(&self, id: usize) -> u32 {
+        let Some(image) = self.textures.0.get(id).and_then(Option::as_ref) else { return 0 };
+        let colours = self.texture_colours(image);
+        let mean = |shift: u32| colours.iter().map(|c| c >> shift & 0xff).sum::<u32>() / colours.len().max(1) as u32;
+        gamma(mean(16) << 16 | mean(8) << 8 | mean(0), 1.4).max(1)
+    }
+
     /// Height of a texture as stored.
     pub(crate) fn source_height(&self, id: usize) -> Option<usize> {
         self.textures.0.get(id)?.as_ref().map(|t| t.frame.full_height)

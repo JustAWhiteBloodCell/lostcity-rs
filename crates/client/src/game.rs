@@ -49,7 +49,24 @@ pub struct LocChange {
     pub(crate) applied: bool,
 }
 
+/// A loc that plays an animation once. Coordinates are world tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocMotion {
+    pub level: u8,
+    pub x: i32,
+    pub z: i32,
+    pub shape: u8,
+    pub angle: u8,
+    pub anim: u16,
+    pub start: i64,
+}
+
 impl LocChange {
+    /// Whether it shows now.
+    pub fn is_applied(&self) -> bool {
+        self.applied
+    }
+
     fn key(&self) -> (u8, i32, i32, Layer) {
         (self.level, self.x, self.z, self.layer)
     }
@@ -184,6 +201,8 @@ pub struct Game {
     pub ground_items: Vec<GroundItem>,
     pub projectiles: Vec<Projectile>,
     pub map_anims: Vec<MapAnim>,
+    /// Recent animations of locs, oldest first. Only sessions that animate keep them.
+    pub loc_motions: Vec<LocMotion>,
     /// Zone that zone packets refer to, in tiles of the build area.
     pub(crate) zone: (i32, i32),
     pub(crate) awaiting_players: bool,
@@ -230,6 +249,7 @@ impl Game {
             ground_items: Vec::new(),
             projectiles: Vec::new(),
             map_anims: Vec::new(),
+            loc_motions: Vec::new(),
             zone: (0, 0),
             awaiting_players: false,
         }
@@ -375,6 +395,8 @@ impl Game {
         self.projectiles.retain(|p| p.end >= now);
         // The longest effects last a few seconds; a renderer hides them earlier by frame count.
         self.map_anims.retain(|a| a.start + 500 >= now);
+        // A renderer only needs to see each once.
+        self.loc_motions.retain(|m| m.start + 100 >= now);
     }
 
     /// Switches to a loaded scene. Permanent changes carry over, timed ones are dropped.
@@ -383,6 +405,7 @@ impl Game {
         self.scene = Some(scene);
         self.projectiles.clear();
         self.map_anims.clear();
+        self.loc_motions.clear();
         for change in std::mem::take(&mut self.loc_changes) {
             if change.end.is_none() {
                 self.change_loc(LocChange { applied: false, ..change }, i64::MAX, config);

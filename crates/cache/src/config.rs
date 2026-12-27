@@ -3,6 +3,7 @@
 
 use crate::CacheError;
 use lc_io::{JagFile, Reader};
+use std::sync::OnceLock;
 
 type Text = Option<Box<str>>;
 pub type Ops = [Text; 5];
@@ -759,9 +760,23 @@ pub struct Configs {
     pub varbits: Vec<VarBitType>,
     pub idks: Vec<IdkType>,
     pub flos: Vec<FloType>,
+    frame_delays: OnceLock<Box<[u16]>>,
 }
 
 impl Configs {
+    /// Cycles that a frame of a sequence shows for, at least 1.
+    pub fn delay(&self, seq: &SeqType, index: i32) -> i32 {
+        let Some(frame) = usize::try_from(index).ok().and_then(|i| seq.frames.get(i)) else { return 1 };
+        let stored = || self.frame_delays.get().and_then(|d| d.get(frame.frame as usize)).copied();
+        if frame.delay != 0 { frame.delay } else { stored().unwrap_or(0).max(1) as i32 }
+    }
+
+    /// Provides the delays that come with animation files, by frame id. Without them, sequences that
+    /// rely on those run faster than they should. Only sessions that are drawn care.
+    pub fn set_frame_delays(&self, delays: Box<[u16]>) {
+        let _ = self.frame_delays.set(delays);
+    }
+
     pub fn load(config: &JagFile) -> Result<Self, CacheError> {
         let mut objs = load(config)?;
         link_certs(&mut objs);
@@ -775,6 +790,7 @@ impl Configs {
             varbits: load(config)?,
             idks: load(config)?,
             flos: load(config)?,
+            frame_delays: OnceLock::new(),
         })
     }
 }

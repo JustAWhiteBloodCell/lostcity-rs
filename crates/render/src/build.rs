@@ -2,6 +2,7 @@
 //! between neighbouring models, and finding the large surfaces that hide things.
 
 use crate::assets::{LOC_LIGHT, RenderAssets};
+use crate::map::{Floor, FloorPaint};
 use crate::ground::{FloorColour, Ground, QuickGround, Surface, pack_hsl};
 use crate::model::{HIDDEN, Model};
 use crate::occlude::{Occluder, Plane};
@@ -168,11 +169,12 @@ impl World {
                 let heights = self.relief.corners(level, x, z);
                 let light = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(dx, dz)| light[(x + dx) as usize][(z + dz) as usize]);
                 let [hue, saturation, lightness, chroma, count] = sum;
-                let underlay = if under == 0 {
-                    Surface::Nothing
-                } else {
-                    Surface::Colour(pack_hsl(div(hue * 256, chroma), div(saturation, count), div(lightness, count)))
-                };
+                let (mut underlay, mut under_paint) = (Surface::Nothing, FloorPaint::None);
+                if under != 0 {
+                    let (hue, saturation, lightness) = (div(hue * 256, chroma), div(saturation, count), div(lightness, count));
+                    underlay = Surface::Colour(pack_hsl(hue, saturation, lightness));
+                    under_paint = FloorPaint::new(Surface::Colour(pack_hsl(hue & 0xff, saturation, lightness)));
+                }
                 let shape = terrain.shape.get(level, x, z);
                 let flat = heights.iter().all(|&h| h == heights[0]);
                 if level > 0 && flat && (under != 0 || shape == 0) && floor(over).is_none_or(|f| f.occlude) {
@@ -184,15 +186,19 @@ impl World {
                 if over == 0 {
                     // The original never treats plain ground as flat, but that only matters to textures.
                     square.quick = Some(QuickGround::new(heights, below, None));
+                    square.floor = Floor::whole(under_paint);
                     continue;
                 }
                 let overlay = floor(over).map_or(Surface::Nothing, Surface::overlay);
+                let over_paint = floor(over).map_or(FloorPaint::None, FloorPaint::overlay);
                 let above = light.map(|l| overlay.lit(l));
                 if shape == 0 {
                     square.quick = Some(QuickGround::new(heights, above, overlay.texture()));
+                    square.floor = Floor::whole(over_paint);
                 } else {
                     let rotation = terrain.rotation.get(level, x, z);
                     square.ground = Some(Box::new(Ground::new(x, z, shape + 1, rotation, heights, below, above, overlay.texture())));
+                    square.floor = Floor::divided(shape + 1, rotation, under_paint, over_paint);
                 }
             }
         }

@@ -55,6 +55,8 @@ fn main() {
     let index = FileIndex::load(&list).unwrap();
     let shots = std::env::args().nth(1);
     let cast = Cast::new(&config);
+    let media = jag("media").unwrap();
+    let landmarks: Vec<_> = (0..).map_while(|n| IndexedSprite::load(&media, "mapscene", n)).collect();
 
     for (place, x, z) in [("lumbridge", 3222, 3218), ("varrock", 3210, 3424), ("falador", 2965, 3380)] {
         let zone = (x >> 3, z >> 3);
@@ -97,7 +99,7 @@ fn main() {
             // The usual camera: behind the player, turning around.
             let mut renderer = Renderer::default();
             let mut canvas = Canvas::new(512, 334);
-            let mut frame = |mobiles: &mut [Mobile], pitch: i32, yaw: i32, cycle: i32| {
+            let mut frame = |world: &mut World, mobiles: &mut [Mobile], pitch: i32, yaw: i32, cycle: i32| {
                 let distance = pitch * 3 + 600;
                 let back = (cos(pitch) * distance) >> 16;
                 let camera = [
@@ -106,15 +108,20 @@ fn main() {
                     centre.1 - ((cos(yaw) * back) >> 16),
                 ];
                 let view = View { camera, pitch, yaw, top_level: 3, cycle, mouse: Some((256, 167)), ..Default::default() };
-                renderer.draw_world(&mut canvas, palette, &assets, &config, &mut world, &view, mobiles);
+                renderer.draw_world(&mut canvas, palette, &assets, &config, world, &view, mobiles);
                 renderer.pen.animate_textures(1, palette);
             };
             for (what, pitch) in [("low camera", 140), ("high camera", 340)] {
-                time(&format!("{place} {detail}: frame, {what}"), 256, |i| frame(&mut mobiles, pitch, i as i32 * 8, i as i32));
+                time(&format!("{place} {detail}: frame, {what}"), 256, |i| frame(&mut world, &mut mobiles, pitch, i as i32 * 8, i as i32));
             }
-            time(&format!("{place} {detail}: frame without mobiles"), 256, |i| frame(&mut [], 140, i as i32 * 8, i as i32));
+            time(&format!("{place} {detail}: frame without mobiles"), 256, |i| frame(&mut world, &mut [], 140, i as i32 * 8, i as i32));
+            let mut map = Sprite::default();
+            time(&format!("{place} {detail}: map"), 64, |_| map = world.draw_map(palette, &config, 0, &landmarks));
             if let Some(dir) = shots.as_ref().filter(|_| place == "lumbridge") {
-                frame(&mut mobiles, 220, 300, 300);
+                let mut canvas = Canvas::new(512, 512);
+                map.draw(&mut canvas, 0, 0);
+                write_png(&Path::new(dir).join(format!("render-map-{detail}.png")), &canvas);
+                frame(&mut world, &mut mobiles, 220, 300, 300);
                 write_png(&Path::new(dir).join(format!("render-{place}-{detail}.png")), &canvas);
             }
         }

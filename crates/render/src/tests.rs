@@ -280,3 +280,12 @@ fn models_match_the_reference() {
     }
     s.golden.finish();
 }
+
+/// Sessions on different threads share assets and palettes, and each may move its own view.
+#[test]
+fn shared_types_cross_threads() {
+    fn shared<T: Send + Sync>() {}
+    fn sent<T: Send>() {}
+    shared::<(RenderAssets, Palette, Visibility, Font, Model)>();
+    sent::<(Renderer, World)>();
+}

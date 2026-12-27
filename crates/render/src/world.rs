@@ -2,6 +2,7 @@
 
 use crate::assets::RenderAssets;
 use crate::ground::{Ground, QuickGround};
+use crate::map::Floor;
 use crate::mobile::{Look, Mobile, MobileKind};
 use crate::model::Model;
 use crate::occlude::Occluder;
@@ -66,14 +67,18 @@ fn delay(assets: &RenderAssets, seq: &SeqType, index: i32) -> i32 {
 
 impl LocAnim {
     pub fn new(build: &mut Build, id: u16, shape: u8, angle: u8, corners: [i32; 4], seq: i32) -> Self {
-        let (mut frame, mut since) = (0, build.cycle);
+        let mut anim = Self::from_start(id, shape, angle, corners, seq, build.cycle);
         if let Some(kind) = build.config.seqs.get(seq as usize)
             && kind.loops != -1
         {
-            frame = ((build.random)() * kind.frames.len() as f64) as i32;
-            since -= ((build.random)() * delay(build.assets, kind, frame) as f64) as i32;
+            anim.frame = ((build.random)() * kind.frames.len() as f64) as i32;
+            anim.since -= ((build.random)() * delay(build.assets, kind, anim.frame) as f64) as i32;
         }
-        LocAnim { id, shape, angle, corners, seq, frame, since, extent: 1000, model: None }
+        anim
+    }
+
+    fn from_start(id: u16, shape: u8, angle: u8, corners: [i32; 4], seq: i32, since: i32) -> Self {
+        LocAnim { id, shape, angle, corners, seq, frame: 0, since, extent: 1000, model: None }
     }
 
     /// Moves on to the current time and returns what to draw, if anything.
@@ -152,6 +157,8 @@ pub(crate) struct Wall {
     pub types: [u8; 2],
     pub y: i32,
     pub typecode: i32,
+    pub shape: u8,
+    pub angle: u8,
 }
 
 pub(crate) struct Decor {
@@ -204,6 +211,9 @@ pub(crate) struct Sprite {
     pub min: (u8, u8),
     pub max: (u8, u8),
     pub typecode: i32,
+    /// Of a loc.
+    pub shape: u8,
+    pub angle: u8,
     /// Last frame in which it was drawn or found hidden.
     pub drawn: u32,
     pub distance: i32,
@@ -221,6 +231,7 @@ pub(crate) struct Square {
     pub drawn_from: u8,
     pub quick: Option<QuickGround>,
     pub ground: Option<Box<Ground>>,
+    pub floor: Floor,
     pub wall: Option<Box<Wall>>,
     pub decor: Option<Box<Decor>>,
     pub floor_decor: Option<Box<FloorDecor>>,
@@ -275,11 +286,11 @@ pub(crate) fn slot(level: usize, x: i32, z: i32) -> usize {
 }
 
 /// Bits 29 and 30 of a typecode tell what it is of.
-fn is_loc(typecode: i32) -> bool {
+pub(crate) fn is_loc(typecode: i32) -> bool {
     typecode >> 29 & 3 == 2
 }
 
-fn loc_id(typecode: i32) -> usize {
+pub(crate) fn loc_id(typecode: i32) -> usize {
     (typecode >> 14 & 0x7fff) as usize
 }
 
@@ -326,6 +337,15 @@ impl World {
 
     pub(crate) fn square(&mut self, level: usize, x: i32, z: i32) -> Option<&mut Square> {
         self.index(level, x, z).map(|i| &mut self.squares[i])
+    }
+
+    /// The free-standing loc whose south-west corner is on a square.
+    pub(crate) fn scenery(&self, index: usize) -> Option<u32> {
+        let square = &self.squares[index];
+        square.sprites().iter().copied().find(|&s| {
+            let sprite = &self.sprites[s as usize];
+            is_loc(sprite.typecode) && sprite.min == (square.x, square.z)
+        })
     }
 
     /// Returns the square, creating it if needed.
@@ -449,7 +469,7 @@ impl World {
         };
         let wall = |world: &mut World, models: [Option<LocModel>; 2], types: [u8; 2]| {
             if models.iter().any(Option::is_some) {
-                world.add_column(level, x, z).wall = Some(Box::new(Wall { models, types, y, typecode }));
+                world.add_column(level, x, z).wall = Some(Box::new(Wall { models, types, y, typecode, shape, angle }));
             }
         };
         let edge = |angle: u8| 1u8 << angle;
@@ -498,6 +518,8 @@ impl World {
                     min: (0, 0),
                     max: (0, 0),
                     typecode,
+                    shape,
+                    angle,
                     drawn: 0,
                     distance: 0,
                 };
@@ -515,19 +537,14 @@ impl World {
         if !(1..=last).contains(&x) || !(1..=last).contains(&z) || level as usize >= LEVELS || self.only.is_some_and(|only| only != level) {
             return;
         }
-        let (tile, (x, z, level)) = ((x, z), (x as i32, z as i32, level as usize));
+        let (x, z, level) = (x as i32, z as i32, level as usize);
         if let Some(index) = self.index(level, x, z) {
-            let square = &mut self.squares[index];
             match layer {
-                Layer::Wall => square.wall = None,
-                Layer::WallDecor => square.decor = None,
-                Layer::GroundDecor => square.floor_decor = None,
+                Layer::Wall => self.squares[index].wall = None,
+                Layer::WallDecor => self.squares[index].decor = None,
+                Layer::GroundDecor => self.squares[index].floor_decor = None,
                 Layer::Ground => {
-                    let here = |s: &&u32| {
-                        let sprite = &self.sprites[**s as usize];
-                        is_loc(sprite.typecode) && sprite.min == tile
-                    };
-                    if let Some(&id) = square.sprites().iter().find(here) {
+                    if let Some(id) = self.scenery(index) {
                         let old = build.config.locs.get(loc_id(self.sprites[id as usize].typecode));
                         self.remove_sprite(id);
                         // The original gives up here for one that might reach over the edge.
@@ -541,6 +558,50 @@ impl World {
         if let Some((id, shape, angle)) = new {
             let corners = self.relief.corners(self.relief.stored_level(level as u8, x, z), x, z);
             self.place(build, Placement { level, x, z, id, shape, angle: angle & 3, corners }, &mut None);
+        }
+    }
+
+    /// Plays an animation once on the loc of one layer of a tile, if there is one. `shape` and `angle`
+    /// are what it looks like meanwhile and afterwards. `level` is the one people walk on.
+    pub fn animate_loc(&mut self, build: &mut Build, (level, x, z): (u8, u8, u8), layer: Layer, shape: u8, angle: u8, seq: u16) {
+        // The original leaves out the last row and column, which have no far corners.
+        if x.max(z) as usize >= SIZE - 1 || level as usize >= LEVELS {
+            return;
+        }
+        let (x, z, level, angle) = (x as i32, z as i32, level as usize, angle & 3);
+        let Some(index) = self.index(level, x, z) else { return };
+        // Unlike a new loc, it follows the ground of its own level, even on a bridge.
+        let corners = self.relief.corners(level, x, z);
+        let anim = |typecode: i32, shape: u8, angle: u8| {
+            LocModel::Anim(Box::new(LocAnim::from_start(loc_id(typecode) as u16, shape, angle, corners, seq as i32, build.cycle)))
+        };
+        let scenery = self.scenery(index);
+        let square = &mut self.squares[index];
+        match layer {
+            Layer::Wall => {
+                if let Some(wall) = &mut square.wall {
+                    if shape == 2 {
+                        wall.models = [angle + 4, (angle + 1) & 3].map(|angle| Some(anim(wall.typecode, 2, angle)));
+                    } else {
+                        wall.models[0] = Some(anim(wall.typecode, shape, angle));
+                    }
+                }
+            }
+            Layer::WallDecor => {
+                if let Some(decor) = &mut square.decor {
+                    decor.model = anim(decor.typecode, 4, 0);
+                }
+            }
+            Layer::Ground => {
+                if let Some(sprite) = scenery.map(|id| &mut self.sprites[id as usize]) {
+                    sprite.model = SpriteModel::Loc(anim(sprite.typecode, if shape == 11 { 10 } else { shape }, angle));
+                }
+            }
+            Layer::GroundDecor => {
+                if let Some(decor) = &mut square.floor_decor {
+                    decor.model = anim(decor.typecode, 22, angle);
+                }
+            }
         }
     }
 
@@ -631,6 +692,8 @@ impl World {
                 min: (0, 0),
                 max: (0, 0),
                 typecode: mobile.typecode,
+                shape: 0,
+                angle: 0,
                 drawn: 0,
                 distance: 0,
             };

@@ -1,15 +1,11 @@
 //! Per-cycle movement and animation, for sessions that are drawn.
 
 use crate::{Entity, Game, Target};
-use lc_cache::config::{Configs, MoveMode, SeqType};
+use lc_cache::config::{Configs, MoveMode};
 
 /// Turns a direction in units into the client's 2048-step angle.
 fn yaw_towards(dx: i32, dz: i32) -> i32 {
     ((dx as f64).atan2(dz as f64) * 325.949) as i32 & 0x7ff
-}
-
-fn delay(seq: &SeqType, frame: i32) -> i32 {
-    seq.frames.get(frame as usize).map_or(1, |f| if f.delay == 0 { 1 } else { f.delay })
 }
 
 pub(crate) fn advance(game: &mut Game, now: i64, config: &Configs) {
@@ -52,7 +48,7 @@ fn move_entity(e: &mut Entity, target: Option<(i32, i32)>, base: (i32, i32), mar
         }
         Some(m) if m.reach_to >= now => {
             let seq = config.seqs.get(e.anim as usize);
-            if m.reach_to == now || seq.is_none_or(|s| e.anim_delay != 0 || e.anim_cycle + 1 > delay(s, e.anim_frame)) {
+            if m.reach_to == now || seq.is_none_or(|s| e.anim_delay != 0 || e.anim_cycle + 1 > config.delay(s, e.anim_frame)) {
                 let duration = ((m.reach_to - m.reach_from) as i32).max(1);
                 let done = (now - m.reach_from) as i32;
                 let (from, to) = (e.tile_centre(m.from), e.tile_centre(m.to));
@@ -185,7 +181,7 @@ fn animate(e: &mut Entity, now: i64, config: &Configs) {
     if let Some(seq) = config.seqs.get(e.move_anim as usize) {
         let count = seq.frames.len() as i32;
         e.move_anim_cycle += 1;
-        if e.move_anim_frame < count && e.move_anim_cycle > delay(seq, e.move_anim_frame) {
+        if e.move_anim_frame < count && e.move_anim_cycle > config.delay(seq, e.move_anim_frame) {
             e.move_anim_cycle = 0;
             e.move_anim_frame += 1;
         }
@@ -199,8 +195,8 @@ fn animate(e: &mut Entity, now: i64, config: &Configs) {
         spot.frame = spot.frame.max(0);
         spot.cycle += 1;
         if let Some(seq) = config.spots.get(spot.id as usize).and_then(|s| config.seqs.get(s.anim as usize)) {
-            while spot.frame < seq.frames.len() as i32 && spot.cycle > delay(seq, spot.frame) {
-                spot.cycle -= delay(seq, spot.frame);
+            while spot.frame < seq.frames.len() as i32 && spot.cycle > config.delay(seq, spot.frame) {
+                spot.cycle -= config.delay(seq, spot.frame);
                 spot.frame += 1;
             }
             if spot.frame >= seq.frames.len() as i32 {
@@ -223,8 +219,8 @@ fn animate(e: &mut Entity, now: i64, config: &Configs) {
     }
     let count = seq.frames.len() as i32;
     e.anim_cycle += 1;
-    while e.anim_frame < count && e.anim_cycle > delay(seq, e.anim_frame) {
-        e.anim_cycle -= delay(seq, e.anim_frame);
+    while e.anim_frame < count && e.anim_cycle > config.delay(seq, e.anim_frame) {
+        e.anim_cycle -= config.delay(seq, e.anim_frame);
         e.anim_frame += 1;
     }
     if e.anim_frame >= count {

@@ -1,7 +1,7 @@
 //! Server packets.
 
 use crate::{
-    Appearance, Event, ExactMove, Friend, GroundItem, Hint, Item, LocChange, MapAnim, Message, MessageKind, ModelRef, Npc, Player, Projectile, Session,
+    Appearance, Event, ExactMove, Friend, GroundItem, Hint, Item, LocChange, LocMotion, MapAnim, Message, MessageKind, ModelRef, Npc, Player, Projectile, Session,
     Stat, Ui, Welcome,
     entity::Carried,
     game::{CameraTarget, level_for},
@@ -392,7 +392,11 @@ impl Session {
             }
             LOC_ANIM => {
                 let (shape, angle) = shape_angle(r.g1());
-                self.events.push_back(Event::LocAnim { x, z, shape, angle, anim: r.g2() as u16 });
+                let anim = r.g2() as u16;
+                if self.options.animate && inside {
+                    g.loc_motions.push(LocMotion { level, x, z, shape, angle, anim, start: now });
+                }
+                self.events.push_back(Event::LocAnim { x, z, shape, angle, anim });
             }
             OBJ_ADD | OBJ_REVEAL => {
                 let (id, count) = (r.g2() as u16, r.g2());
