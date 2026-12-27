@@ -178,7 +178,11 @@ impl Record for LocType {
             15 => self.length = r.g1() as u8,
             17 => self.blockwalk = false,
             18 => self.blockrange = false,
-            19 => self.explicit_active = r.g1(),
+            19 => {
+                // One loc has this twice, 1 before 0, and stays active.
+                self.explicit_active = r.g1();
+                self.active |= self.explicit_active == 1;
+            }
             21 => self.hillskew = true,
             22 => self.sharelight = true,
             23 => self.occlude = true,
@@ -215,13 +219,10 @@ impl Record for LocType {
     }
 
     fn finish(&mut self) {
-        self.active = match self.explicit_active {
-            -1 => {
-                let centrepiece = !self.models.is_empty() && (!self.has_shapes || self.models[0].1 == 10);
-                centrepiece || self.has_ops
-            }
-            a => a == 1,
-        };
+        if self.explicit_active == -1 {
+            let centrepiece = !self.models.is_empty() && (!self.has_shapes || self.models[0].1 == 10);
+            self.active = centrepiece || self.has_ops;
+        }
         if self.breakroutefinding {
             self.blockwalk = false;
             self.blockrange = false;
@@ -461,6 +462,10 @@ impl Record for ObjType {
             _ => return false,
         }
         true
+    }
+
+    fn finish(&mut self) {
+        self.count_obj = self.count_obj.iter().copied().filter(|c| c.1 != 0).collect();
     }
 }
 
