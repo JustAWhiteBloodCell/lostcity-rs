@@ -159,6 +159,7 @@ pub fn run(world: &World, files: &Files, driver: Driver, file: &str, names: &[&s
             while let Some(output) = member.hear() {
                 match output {
                     Output::Print(line) => println!("{}: {line}", member.name),
+                    Output::Doing(what) => println!("{}: is now: {what}", member.name),
                     Output::Picture => posing.push(id),
                     Output::Result(..) => {}
                 }

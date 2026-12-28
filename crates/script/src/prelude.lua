@@ -483,6 +483,8 @@ function print(...)
     for i = 1, words.n do words[i] = tostring(words[i]) end
     native.print(table.concat(words, " "))
 end
+-- What the script is up to, for whoever looks on. It stays until it is set again. Without a text there is none.
+function bot.setStatus(text) native.doing(text == nil and "" or tostring(text)) end
 
 -- Other bots in the same process. Values are copied, so they can be anything but functions.
 local inbox = {}

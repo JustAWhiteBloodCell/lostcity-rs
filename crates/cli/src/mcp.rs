@@ -205,6 +205,7 @@ impl Desk {
             while let Some(output) = member.hear() {
                 match output {
                     Output::Print(line) => log.push_back(line),
+                    Output::Doing(_) => {}
                     Output::Picture => posing.push(id),
                     Output::Result(code, result) => match pending.iter().position(|p| p.code == Some(code)) {
                         Some(i) => {

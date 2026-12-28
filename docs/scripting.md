@@ -716,6 +716,7 @@ See [above](#random-events).
 | | |
 |---|---|
 | `print(...)` | to standard output, or the log of the bot |
+| `bot.setStatus(text?)` | what the script is up to and why, for whoever looks on: `"Mining iron for the smith, 12 to go"`. One line of up to 120 letters. It stays until it is set again, or the script ends |
 | `show(value)` | writes out any value as text |
 | `re(text, flags?)` | a pattern that minds case |
 | `sdk.logout()` | |

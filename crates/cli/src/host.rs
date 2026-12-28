@@ -24,7 +24,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 /// The server sends to everyone within a few of these, and nobody watches the screen.
@@ -133,8 +133,27 @@ struct Character {
     /// What should run when nobody plays by hand, and what does.
     script: Option<Script>,
     own: Option<(Bot, Said)>,
+    /// What its script said that it is doing, and since when.
+    doing: Option<(String, u64)>,
     hand: Option<Hand>,
     deaths: u32,
+}
+
+impl Character {
+    /// Nothing while no code of its user runs.
+    fn doing(&self) -> Option<Value> {
+        let (what, at) = self.doing.as_ref().filter(|_| self.own.is_some() || self.hand.is_some())?;
+        Some(json!({ "text": what, "at": at }))
+    }
+}
+
+/// What a script says now, and since when it says so, in milliseconds since 1970.
+fn since(what: String, was: &Option<(String, u64)>) -> Option<(String, u64)> {
+    if what.is_empty() {
+        return None;
+    }
+    let at = was.as_ref().filter(|(w, _)| *w == what).map(|(_, at)| *at);
+    Some((what, at.unwrap_or_else(|| UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64))))
 }
 
 struct User {
@@ -324,6 +343,11 @@ impl Host {
                     }
                     to.push_back(Output::Print(line));
                 }
+                Output::Doing(what) => {
+                    // Only the latest one matters.
+                    to.retain(|o| !matches!(o, Output::Doing(_)));
+                    to.push_back(Output::Doing(what));
+                }
                 other => to.push_back(other),
             }
         })
@@ -341,6 +365,7 @@ impl Host {
     /// - `stop` with `name`: no script any more
     /// - `check` with `id` and `code`: whether it can be read, answered with `checked`
     /// - `state` with `id` and `name`: how a character is doing
+    /// - `doing` with `id`: what every script says that it is doing, answered with `doing`
     /// - `quit`: logs everyone out and ends
     fn order(&mut self, peer: u64, m: &Value) -> Result {
         let word = |key: &str| m[key].as_str().ok_or_else(|| format!("needs '{key}'"));
@@ -380,6 +405,10 @@ impl Host {
                 let state = self.session(word("name")?).map(state);
                 self.reply(peer, &json!({ "t": "state", "id": m["id"], "state": state }));
             }
+            "doing" => {
+                let all: serde_json::Map<_, _> = self.characters.iter().filter_map(|(name, c)| Some((name.clone(), c.doing()?))).collect();
+                self.reply(peer, &json!({ "t": "doing", "id": m["id"], "characters": all }));
+            }
             "quit" => {
                 let ids: Vec<_> = self.characters.values_mut().filter_map(|c| { c.own = None; c.id }).collect();
                 for id in ids {
@@ -416,7 +445,7 @@ impl Host {
                     continue;
                 }
                 self.dismiss(&name);
-                self.characters.insert(name, Character { user: slug.into(), login, id: None, retry: Instant::now(), script: None, own: None, hand: None, deaths: 0 });
+                self.characters.insert(name, Character { user: slug.into(), login, id: None, retry: Instant::now(), script: None, own: None, doing: None, hand: None, deaths: 0 });
             }
         }
         let gone: Vec<_> = self.characters.keys().filter(|n| !stay.contains(n)).cloned().collect();
@@ -511,7 +540,7 @@ impl Host {
                 (None, None) => "NO SCRIPT is running",
             };
             let floor = if game.level > 0 { format!(" on floor {}", game.level) } else { String::new() };
-            format!("{name}: at ({x}, {z}){floor}, {} of {} hitpoints, {who}", game.stats[3].level, game.stats[3].base)
+            format!("{name}: at ({x}, {z}){floor}, {} of {} hitpoints, {who}{}", game.stats[3].level, game.stats[3].base, c.doing.as_ref().map_or(String::new(), |(what, _)| format!(": {what}")))
         };
         self.characters.iter().filter(|(_, c)| c.user == user).map(line).collect::<Vec<_>>().join("\n")
     }
@@ -523,6 +552,7 @@ impl Host {
             return Ok(());
         }
         let had = c.own.take().is_some();
+        c.doing = None;
         let bus = self.users.get(&c.user).ok_or("no such user")?.bus.clone();
         let (said, voice) = Self::voice();
         let bot = Bot::join(self.shared.clone(), bus, name, None, false, voice)?;
@@ -614,6 +644,7 @@ impl Host {
                             job.printed.push(line);
                         }
                     }
+                    Output::Doing(what) => c.doing = since(what, &c.doing),
                     Output::Picture => hand.bot.picture("error: use the screenshot tool for that".into()),
                     Output::Result(number, result) => {
                         let Some(i) = hand.jobs.iter().position(|j| j.number == number) else { continue };
@@ -646,6 +677,11 @@ impl Host {
         for output in lines {
             match output {
                 Output::Print(line) => self.log(name, &line),
+                Output::Doing(what) => {
+                    if let Some(c) = self.characters.get_mut(name) {
+                        c.doing = since(what, &c.doing);
+                    }
+                }
                 Output::Picture => {
                     if let Some((bot, _)) = self.characters.get(name).and_then(|c| c.own.as_ref()) {
                         bot.picture("error: scripts have no screen here".into());
@@ -715,7 +751,7 @@ impl Host {
                 match Bot::join(self.shared.clone(), user.bus.clone(), &name, Some((&file, &script.code)), true, voice) {
                     Ok(bot) => {
                         let line = format!("--- script started, version {}", script.version);
-                        c.own = Some((bot, said));
+                        (c.own, c.doing) = (Some((bot, said)), None);
                         self.log(&name, &line);
                     }
                     Err(why) => {
@@ -747,7 +783,7 @@ impl Host {
             self.beaten = now;
             let of = |(name, c): (&String, &Character)| {
                 let running = c.own.as_ref().is_some_and(|(bot, _)| *bot.status() == Status::Running);
-                json!({ "name": name, "there": self.session(name).is_some(), "running": running, "held": c.hand.is_some() })
+                json!({ "name": name, "there": self.session(name).is_some(), "running": running, "held": c.hand.is_some(), "doing": c.doing() })
             };
             let all: Vec<_> = self.characters.iter().map(of).collect();
             self.tell(json!({ "t": "beat", "characters": all }));

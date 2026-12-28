@@ -41,6 +41,8 @@ const LIBRARIES: [(&str, &str); 8] = [
     ("talk", include_str!("talk.lua")),
     ("events", include_str!("events.lua")),
 ];
+/// Letters of what a script says that it is doing.
+const LONGEST: usize = 120;
 /// The session, while a script runs.
 const SESSION: &str = "session";
 
@@ -57,6 +59,8 @@ pub enum Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
     Print(String),
+    /// What the script is up to now, in its own words, for whoever looks on. Empty for nothing in particular.
+    Doing(String),
     /// How code given to [`Bot::eval`] ended: its number, and what it returned or what went wrong.
     Result(u64, Result<String, String>),
     /// The script wants a picture of the screen. Answer with [`Bot::picture`].
@@ -202,6 +206,12 @@ impl Bot {
         let print = output.clone();
         native.set("print", lua.create_function(move |_, line: String| {
             print(Output::Print(line));
+            Ok(())
+        })?)?;
+        let doing = output.clone();
+        native.set("doing", lua.create_function(move |_, what: String| {
+            let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
+            doing(Output::Doing(what.chars().filter(|c| !c.is_control()).take(LONGEST).collect()));
             Ok(())
         })?)?;
         let (picture, pictures) = (output.clone(), Rc::new(RefCell::new(VecDeque::new())));

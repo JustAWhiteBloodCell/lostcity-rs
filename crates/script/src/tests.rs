@@ -37,7 +37,7 @@ impl Fixture {
 }
 
 fn printed(outputs: &Outputs) -> Vec<String> {
-    outputs.borrow_mut().drain(..).map(|o| match o { Output::Print(t) => t, Output::Result(id, r) => format!("{id}: {r:?}"), Output::Picture => "picture".into() }).collect()
+    outputs.borrow_mut().drain(..).map(|o| match o { Output::Print(t) => t, Output::Result(id, r) => format!("{id}: {r:?}"), Output::Picture => "picture".into(), Output::Doing(t) => format!("doing {t}") }).collect()
 }
 
 #[test]
@@ -153,6 +153,14 @@ fn sleeping_scripts_cost_nothing() {
     assert_eq!(printed(&out), ["1: Ok(\"14\")"]);
     f.tick(&mut a, 3);
     assert_eq!(a.status(), &Status::Done);
+}
+
+#[test]
+fn scripts_tell_what_they_are_doing() {
+    let Some(mut f) = fixture() else { return };
+    let (mut a, out) = f.bot("a", Some("bot.setStatus('Mining iron\\n for  the smith') bot.setStatus(('x'):rep(500)) bot.setStatus(5) bot.setStatus()"));
+    f.tick(&mut a, 1);
+    assert_eq!(printed(&out), ["doing Mining iron for the smith".to_owned(), format!("doing {}", "x".repeat(120)), "doing 5".into(), "doing ".into()]);
 }
 
 /// Every function of the scripts' world, by name.
