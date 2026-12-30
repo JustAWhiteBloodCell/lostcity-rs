@@ -696,6 +696,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lc-server"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "flate2",
+ "lc-cache",
+ "lc-io",
+ "num-bigint",
+ "serde_json",
+]
+
+[[package]]
 name = "lc-sound"
 version = "0.1.0"
 dependencies = [
