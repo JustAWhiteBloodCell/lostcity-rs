@@ -269,6 +269,9 @@ impl Ground {
         }
     }
 
+    pub fn set_types(&mut self, types: Arc<Types>) {
+        self.types = types;
+    }
     pub fn zone(&self, index: u32) -> Option<&Zone> {
         self.zones.get(&index)
     }
@@ -302,7 +305,7 @@ impl Ground {
     }
 
     /// Things last longer in a world with fewer players.
-    fn scale(&self, ticks: i32) -> i32 {
+    pub fn scale(&self, ticks: i32) -> i32 {
         let players = self.slots.len().min(2000) as i64;
         ((4000 - players) * ticks as i64 / 4000) as i32
     }
@@ -453,6 +456,10 @@ impl Ground {
     /// The locs of a zone that are there now.
     pub fn locs_in(&self, zone: u32) -> impl DoubleEndedIterator<Item = LocId> {
         self.zones.get(&zone).into_iter().flat_map(|z| &z.locs).copied().filter(|&id| self.locs[id].is_active())
+    }
+    /// Also those that are gone for now.
+    pub fn all_locs_in(&self, zone: u32) -> impl Iterator<Item = LocId> {
+        self.zones.get(&zone).into_iter().flat_map(|z| &z.locs).copied()
     }
     pub fn locs_at(&self, at: Coord) -> impl Iterator<Item = LocId> {
         self.locs_in(at.zone()).filter(move |&id| self.locs[id].at == at)

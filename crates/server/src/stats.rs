@@ -11,6 +11,11 @@ pub const RANGED: usize = 4;
 pub const PRAYER: usize = 5;
 pub const MAGIC: usize = 6;
 pub const AGILITY: usize = 16;
+/// 18 and 19 were never used.
+pub const NAMES: [&str; COUNT] = [
+    "attack", "defence", "strength", "hitpoints", "ranged", "prayer", "magic", "cooking", "woodcutting", "fletching", "fishing", "firemaking",
+    "crafting", "smithing", "mining", "herblore", "agility", "thieving", "stat18", "stat19", "runecraft",
+];
 /// The most experience there is.
 pub const MAX_XP: i32 = 2_000_000_000;
 

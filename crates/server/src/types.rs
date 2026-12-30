@@ -124,7 +124,7 @@ impl Params {
     }
 }
 
-type Ops = [Option<String>; 5];
+pub type Ops = [Option<String>; 5];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum MoveRestrict {
@@ -1137,8 +1137,8 @@ pub struct Types {
     pub interfaces: Interfaces,
     pub components: Vec<ComponentExtra>,
     pub component_ids: Names,
-    /// How long each song plays, in ticks.
-    pub midi_ticks: Vec<i32>,
+    /// How long each song plays, in milliseconds.
+    pub songs: Vec<Option<f64>>,
     pub fonts: Vec<crate::font::Font>,
     pub inv: i32,
     pub worn: i32,
@@ -1241,11 +1241,15 @@ impl Types {
             interfaces,
             components,
             component_ids,
-            midi_ticks: (0..files.count(3)).map(|id| crate::midi::ticks(files.read(3, id).and_then(|d| crate::store::gunzip(&d)))).collect(),
+            songs: (0..files.count(3)).map(|id| files.read(3, id).and_then(|d| crate::store::gunzip(&d)).and_then(|d| crate::midi::millis(&d))).collect(),
             fonts: fonts.iter().map(|&(name, quill)| crate::font::Font::load(&title, name, quill)).collect::<Result<_, _>>()?,
         })
     }
 
+    /// How long a song takes, in milliseconds.
+    pub fn song(&self, id: i32) -> Option<f64> {
+        *self.songs.get(usize::try_from(id).ok()?)?
+    }
     pub fn component_name(&self, id: i32) -> &str {
         usize::try_from(id).ok().and_then(|id| self.components.get(id)).map_or("null", |c| &c.name)
     }

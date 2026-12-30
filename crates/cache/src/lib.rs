@@ -6,7 +6,7 @@ pub mod config;
 mod index;
 pub mod interface;
 mod scene;
-mod words;
+pub mod words;
 mod world;
 
 pub use assets::{Archives, Assets, SceneLookup};

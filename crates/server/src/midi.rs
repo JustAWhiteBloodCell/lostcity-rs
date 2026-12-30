@@ -2,12 +2,6 @@
 
 use lc_io::Reader;
 
-/// The length of a song in ticks, rounded up and one more.
-pub fn ticks(song: Option<Vec<u8>>) -> i32 {
-    let ms = song.as_deref().and_then(millis).unwrap_or(0.0);
-    (ms / 600.0).ceil() as i32 + 1
-}
-
 /// Some songs are wrapped in a RIFF file.
 fn unwrap(data: &[u8]) -> Option<&[u8]> {
     if !data.starts_with(b"RIFF") {
@@ -36,7 +30,7 @@ fn var_len(r: &mut Reader) -> usize {
     value
 }
 
-fn millis(data: &[u8]) -> Option<f64> {
+pub fn millis(data: &[u8]) -> Option<f64> {
     let mut r = Reader::new(unwrap(data)?);
     if r.gdata(4) != b"MThd" {
         return None;
