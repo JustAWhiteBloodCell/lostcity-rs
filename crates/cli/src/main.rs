@@ -40,6 +40,9 @@ const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DI
                       login, friend, logger
                                one of the servers that worlds share
                       migrate  only bring the tables of the database up to date
+                    --web and --game replace the ports of the settings, and 0 finds free ones. With
+                    --ephemeral, accounts, saves and logs are only in memory: the world starts without
+                    any and forgets them when it ends, for tests
   lint FILE...      tell whether files can be read as Lua, without running them
   relay SOCKET      connect standard input and output to one of these sockets
   shot NAME STEP... log in as NAME and follow steps such as 'tab 3', 'say hi', 'do CHEAT',
@@ -59,14 +62,17 @@ pub fn rules() -> &'static Rules {
 fn run() -> Result {
     let mut world = World { host: "127.0.0.1".into(), web_port: 18888, game_port: 43694 };
     let mut cache = String::from(".harness/cache");
+    let mut ports = (None, None);
+    let mut ephemeral = false;
     let (mut words, mut mute, mut rs_sdk, mut rules) = (Vec::new(), false, false, Rules::default());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(USAGE);
         match arg.as_str() {
             "--host" => world.host = value()?,
-            "--web" => world.web_port = value()?.parse()?,
-            "--game" => world.game_port = value()?.parse()?,
+            "--web" => ports.0 = Some(value()?.parse()?),
+            "--game" => ports.1 = Some(value()?.parse()?),
+            "--ephemeral" => ephemeral = true,
             "--cache" => cache = value()?,
             "--mute" => mute = true,
             "--rs-sdk" => rs_sdk = true,
@@ -75,6 +81,10 @@ fn run() -> Result {
             _ => words.push(arg),
         }
     }
+    if ephemeral && !matches!(words.iter().map(String::as_str).collect::<Vec<_>>()[..], ["serve", _] | ["serve", _, "world"]) {
+        return Err("--ephemeral is for serving a world".into());
+    }
+    (world.web_port, world.game_port) = (ports.0.unwrap_or(world.web_port), ports.1.unwrap_or(world.game_port));
     match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["relay", socket] => return host::relay(socket),
         #[cfg(feature = "server")]
@@ -89,7 +99,7 @@ fn run() -> Result {
                 ["migrate"] => Migrate,
                 _ => return Err(USAGE.into()),
             };
-            return lc_serve::serve(dir.as_ref(), role).map_err(|e| e as Box<dyn Error>);
+            return lc_serve::serve(dir.as_ref(), role, lc_serve::Options { ephemeral, web_port: ports.0, port: ports.1 }).map_err(|e| e as Box<dyn Error>);
         }
         ["lint", ref files @ ..] if !files.is_empty() => {
             let mut bad = 0;

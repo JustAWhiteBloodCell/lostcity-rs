@@ -2,9 +2,9 @@
 
 use lc_client::{Credentials, Event, Failure, Message, MessageKind, Options, Session, Status};
 use lc_net::{Driver, Files, Policy, SessionId, World};
-use lc_serve::{Role, args, db::Db, serve};
+use lc_serve::{Options as Differences, Role, args, db::Db, serve};
 use lc_server::config::Config;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
@@ -132,41 +132,58 @@ fn is_out(p: &Players, id: SessionId) -> bool {
     p.driver.session(id).is_none_or(|s| *s.status() != Status::InGame)
 }
 
+/// The content that the original server built, if there is any.
+fn built() -> Option<PathBuf> {
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.harness/engine");
+    if built.join("data/pack/server/script.dat").exists() {
+        return built.canonicalize().ok();
+    }
+    eprintln!("skipped: there is no built content in .harness");
+    None
+}
+
+fn folder(name: &str) -> Folder {
+    Folder(std::env::temp_dir().join(format!("lc-serve-{name}-{}", std::process::id())))
+}
+
+/// Makes a folder for a world, with links to the content.
+fn home(engine: &Path, built: &Path, mut settings: Value) {
+    fs::create_dir_all(engine.join("data/config")).unwrap();
+    fs::copy(built.join("data/config/private.pem"), engine.join("data/config/private.pem")).unwrap();
+    for part in ["data/pack", "data/raw", "prisma"] {
+        std::os::unix::fs::symlink(built.join(part), engine.join(part)).unwrap();
+    }
+    settings["build"] = json!({"srcDir": built.join("../content")});
+    fs::write(engine.join("data/config/world.json"), settings.to_string()).unwrap();
+}
+
+fn start(engine: &Path, differences: Differences) -> thread::JoinHandle<()> {
+    let engine = engine.to_owned();
+    thread::spawn(move || serve(&engine, Role::World, differences).unwrap_or_else(|e| panic!("{e}")))
+}
+
 #[test]
 fn share_accounts() {
-    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.harness/engine");
-    if !built.join("data/pack/server/script.dat").exists() {
-        eprintln!("skipped: there is no built content in .harness");
-        return;
-    }
-    let folder = Folder(std::env::temp_dir().join(format!("lc-serve-{}", std::process::id())));
+    let Some(built) = built() else { return };
+    let folder = folder("shared");
     let [web_a, game_a, manage_a, web_b, game_b, manage_b, login, friend, logger] = free_ports();
     // The worlds have a folder each, as they would on different computers, but only the first is home to accounts.
     let engine = |world: &str, id: u16, ports: [u16; 3], first: bool| {
         let engine = folder.0.join(world);
-        fs::create_dir_all(engine.join("data/config")).unwrap();
-        fs::create_dir_all(engine.join("data/players")).unwrap();
-        fs::copy(built.join("data/config/private.pem"), engine.join("data/config/private.pem")).unwrap();
-        for part in ["data/pack", "data/raw", "prisma"] {
-            std::os::unix::fs::symlink(built.canonicalize().unwrap().join(part), engine.join(part)).unwrap();
-        }
-        let settings = json!({
+        home(&engine, &built, json!({
             "easyStartup": first, "website": {"registration": false},
             "web": {"port": ports[0], "managementPort": ports[2]},
             "node": {"id": id, "port": ports[1], "debug": first, "production": !first, "hopTime": 4000, "rateLimitDeviceLogin": 100, "rateLimitAddressLogin": 1000},
             "login": {"enabled": true, "port": login}, "friend": {"enabled": true, "port": friend}, "logger": {"enabled": true, "port": logger},
-            "build": {"srcDir": built.canonicalize().unwrap().join("../content")},
-        });
-        fs::write(engine.join("data/config/world.json"), settings.to_string()).unwrap();
+        }));
         engine
     };
     let home_a = engine("a", 10, [web_a, game_a, manage_a], true);
     let home_b = engine("b", 11, [web_b, game_b, manage_b], false);
-    let start = |engine: PathBuf| thread::spawn(move || serve(&engine, Role::World).map_err(|e| panic!("{e}")));
-    let world_a = start(home_a.clone());
+    start(&home_a, Differences::default());
     let cache = folder.0.join("cache");
     let mut a = Players::new(web_a, game_a, &cache);
-    let world_b = start(home_b);
+    let world_b = start(&home_b, Differences::default());
     let mut b = Players::new(web_b, game_b, &cache);
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -248,7 +265,7 @@ fn share_accounts() {
     // A world that ends takes nobody's things along, and leaves nobody logged in.
     b.act(staff, |s| s.command("reboot"));
     until("the end", &mut a, &mut b, |_, b| is_out(b, staff));
-    world_b.join().unwrap().unwrap();
+    world_b.join().unwrap();
     assert_eq!(count("SELECT account_id FROM account_login WHERE logged_in <> 0"), 0);
     let boss = {
         change("UPDATE account SET staffmodlevel = 4 WHERE username = 'mod'");
@@ -257,5 +274,51 @@ fn share_accounts() {
     a.act(boss, |s| s.command("give coins 5"));
     until("coins for staff", &mut a, &mut b, |a, _| coins(a, boss) == 5);
     a.logout(boss);
-    drop(world_a);
+}
+
+#[test]
+fn forget_everything() {
+    let Some(built) = built() else { return };
+    let folder = folder("ephemeral");
+    let engine = folder.0.join("engine");
+    let [web, game, web_too, game_too, taken] = free_ports();
+    // Someone else has the ports of the settings.
+    let others = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [other_web, other_game] = others.each_ref().map(|o| o.local_addr().unwrap().port());
+    home(&engine, &built, json!({
+        "web": {"port": other_web, "managementPort": taken}, "node": {"port": other_game}, "website": {"registration": true},
+        "db": {"backend": "mysql", "port": taken},
+    }));
+    let listing = || {
+        let mut names: Vec<_> = [&engine, &engine.join("data")].iter().flat_map(|f| fs::read_dir(f).unwrap()).map(|e| e.unwrap().path()).collect();
+        names.sort();
+        names
+    };
+    let before = listing();
+    // Even two at once know nothing of each other.
+    let mut worlds = [(web, game), (web_too, game_too)].map(|(web, game)| {
+        start(&engine, Differences { ephemeral: true, web_port: Some(web), port: Some(game) });
+        Players::new(web, game, &folder.0.join("cache"))
+    });
+    thread::sleep(Duration::from_secs(2));
+    for p in &mut worlds {
+        let wait = |what: &str, p: &mut Players, done: &dyn Fn(&Players) -> bool| {
+            let start = Instant::now();
+            while !done(p) {
+                assert!(start.elapsed() < Duration::from_secs(15), "did not happen: {what}. Heard {:?}", p.heard);
+                p.turn();
+            }
+        };
+        let ann = p.login("ann");
+        assert_eq!(coins(p, ann), 0, "ann is new on each");
+        p.act(ann, |s| s.command("give coins 1234"));
+        wait("coins", p, &|p| coins(p, ann) == 1234);
+        p.logout(ann);
+        // While a world runs, it does keep things.
+        assert_eq!(p.answer("ann", "wrong").1, 3);
+        let ann = p.login("ann");
+        wait("the coins again", p, &|p| coins(p, ann) == 1234);
+        p.logout(ann);
+    }
+    assert_eq!(listing(), before, "nothing was written");
 }

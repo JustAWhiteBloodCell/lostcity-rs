@@ -24,6 +24,7 @@ pub mod world;
 
 use lc_server::config::Config;
 use std::{path::Path, sync::Arc};
+use tokio::net::TcpListener;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T = ()> = std::result::Result<T, Error>;
@@ -57,20 +58,31 @@ pub enum Role {
     Migrate,
 }
 
+/// What to do differently from what the settings say, for this once.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Keeps accounts, saves and logs in memory only, starting with none. The world then has its own login, friend and
+    /// logger servers, and anybody can log in with a new name.
+    pub ephemeral: bool,
+    /// Other ports for the website and the game. With 0, the system finds a free one.
+    pub web_port: Option<u16>,
+    pub port: Option<u16>,
+}
+
 /// Runs a part of the server until it is told to stop. `engine` is the folder of the original server, with the
-/// content that it built, its settings and its saves.
-pub fn serve(engine: &Path, role: Role) -> Result {
+/// content that it built, its settings and its saves. The options are for a world.
+pub fn serve(engine: &Path, role: Role, options: Options) -> Result {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let done = runtime.block_on(async {
         match role {
-            Role::World => world::run(engine).await.map_err(world::Failure::into),
+            Role::World => world::run(engine, options).await.map_err(world::Failure::into),
             Role::Setup => world::set_up(engine).await,
             Role::Migrate => db::prepare(&Config::load(engine)?, engine).await.map(|_| println!("The database is up to date")),
             Role::Login | Role::Friend | Role::Logger => {
                 let config = Arc::new(Config::load(engine)?);
-                let only = |r| r == role;
+                let only = [role];
                 tokio::select! {
-                    done = services(config, engine, only) => done,
+                    done = shared_services(config, engine, &only) => done,
                     _ = stopped() => Ok(()),
                 }
             }
@@ -81,21 +93,38 @@ pub fn serve(engine: &Path, role: Role) -> Result {
     done
 }
 
-/// Runs the servers that keep what worlds share.
-async fn services(config: Arc<Config>, engine: &Path, wanted: impl Fn(Role) -> bool) -> Result {
-    let db = Arc::new(open_db(&config, engine).await?);
+/// Runs servers that keep what worlds share, each on its port.
+async fn shared_services(config: Arc<Config>, engine: &Path, wanted: &[Role]) -> Result {
+    let db = open_db(&config, engine).await?;
+    let mut listeners = Vec::new();
+    for &role in wanted {
+        let port = match role {
+            Role::Login => config.login_port,
+            Role::Friend => config.friend_port,
+            _ => config.logger_port,
+        };
+        listeners.push((role, service::bind(port).await?));
+    }
+    services(config, db, files::Saves::new(engine), listeners).await;
+    Ok(())
+}
+
+async fn services(config: Arc<Config>, db: db::Db, saves: files::Saves, listeners: Vec<(Role, TcpListener)>) {
+    let db = Arc::new(db);
+    let mut saves = Some(saves);
     let mut running = tokio::task::JoinSet::new();
-    if wanted(Role::Login) {
-        running.spawn(service::run(login::Login::new(config.clone(), db.clone(), engine), service::bind(config.login_port).await?));
-    }
-    if wanted(Role::Friend) {
-        running.spawn(service::run(friend::Friend::new(&config, db.clone()), service::bind(config.friend_port).await?));
-    }
-    if wanted(Role::Logger) {
-        running.spawn(service::run(logger::Logger::new(db), service::bind(config.logger_port).await?));
+    for (role, listener) in listeners {
+        match role {
+            Role::Login => {
+                if let Some(saves) = saves.take() {
+                    running.spawn(service::run(login::Login::new(config.clone(), db.clone(), saves), listener));
+                }
+            }
+            Role::Friend => drop(running.spawn(service::run(friend::Friend::new(&config, db.clone()), listener))),
+            _ => drop(running.spawn(service::run(logger::Logger::new(db.clone()), listener))),
+        }
     }
     running.join_all().await;
-    Ok(())
 }
 
 /// The database, ready for use. Only that of SQLite is made and changed without asking, as nobody else has it.

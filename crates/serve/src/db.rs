@@ -123,6 +123,16 @@ impl Db {
         Ok(Db { pool: options.connect(&url).await?, mysql, verbose: config.db_verbose })
     }
 
+    /// A database of SQLite that nobody else sees, and that is gone with the process.
+    pub async fn in_memory(engine: &Path) -> Result<Self> {
+        sqlx::any::install_default_drivers();
+        // It belongs to its one connection, which therefore has to stay.
+        let options = AnyPoolOptions::new().min_connections(1).max_connections(1).idle_timeout(None).max_lifetime(None);
+        let db = Db { pool: options.connect("sqlite::memory:").await?, mysql: false, verbose: false };
+        db.migrate(engine).await?;
+        Ok(db)
+    }
+
     fn query<'a>(&self, sql: &'a str, args: Vec<Arg>) -> Query<'a, Any, AnyArguments> {
         if self.verbose {
             println!("{sql}\n{args:?}");

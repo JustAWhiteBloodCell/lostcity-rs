@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::{
     collections::HashSet,
-    path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -78,8 +77,8 @@ impl Drop for Busy<'_> {
 }
 
 impl Login {
-    pub fn new(config: Arc<Config>, db: Arc<Db>, engine: &Path) -> Arc<Self> {
-        Arc::new(Login { config, db, saves: Saves::new(engine), busy: Mutex::default() })
+    pub fn new(config: Arc<Config>, db: Arc<Db>, saves: Saves) -> Arc<Self> {
+        Arc::new(Login { config, db, saves, busy: Mutex::default() })
     }
 
     async fn account(&self, name: &str, profile: &str) -> Result<Option<Account>> {

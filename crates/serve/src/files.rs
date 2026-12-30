@@ -1,20 +1,29 @@
-//! Saves of characters, in the folder of the original server.
+//! Saves of characters, in the folder of the original server, or only in memory.
 
 use crate::Result;
 use lc_server::save::Character;
-use std::{io::ErrorKind, path::{Path, PathBuf}};
+use std::{collections::HashMap, io::ErrorKind, path::{Path, PathBuf}, sync::{Mutex, PoisonError}};
 use tokio::fs;
 
-pub struct Saves {
-    folder: PathBuf,
+pub enum Saves {
+    Folder(PathBuf),
+    /// By profile and name, for as long as the process runs.
+    Memory(Mutex<HashMap<(String, String), Vec<u8>>>),
 }
 
 impl Saves {
     pub fn new(engine: &Path) -> Self {
-        Saves { folder: engine.join("data/players") }
+        Saves::Folder(engine.join("data/players"))
+    }
+    pub fn in_memory() -> Self {
+        Saves::Memory(Mutex::default())
     }
     pub async fn read(&self, profile: &str, name: &str) -> Result<Option<Vec<u8>>> {
-        match fs::read(self.folder.join(profile).join(format!("{name}.sav"))).await {
+        let folder = match self {
+            Saves::Folder(folder) => folder,
+            Saves::Memory(saves) => return Ok(saves.lock().unwrap_or_else(PoisonError::into_inner).get(&(profile.into(), name.into())).cloned()),
+        };
+        match fs::read(folder.join(profile).join(format!("{name}.sav"))).await {
             Ok(save) => Ok(Some(save)),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("could not read the save of {name}: {e}").into()),
@@ -22,7 +31,13 @@ impl Saves {
     }
     /// Replaces the whole save or nothing, whatever happens in between.
     pub async fn write(&self, profile: &str, name: &str, save: &[u8]) -> Result {
-        let folder = self.folder.join(profile);
+        let folder = match self {
+            Saves::Folder(folder) => folder.join(profile),
+            Saves::Memory(saves) => {
+                saves.lock().unwrap_or_else(PoisonError::into_inner).insert((profile.into(), name.into()), save.into());
+                return Ok(());
+            }
+        };
         fs::create_dir_all(&folder).await?;
         let (new, file) = (folder.join(format!("{name}.sav.new")), folder.join(format!("{name}.sav")));
         let write = async {
@@ -47,8 +62,12 @@ impl Saves {
             self.write(profile, name, save).await?;
             return Ok(true);
         };
-        let file = self.folder.join(profile).join(format!("{name}.sav.rejected"));
-        fs::create_dir_all(self.folder.join(profile)).await?;
+        let Saves::Folder(folder) = self else {
+            eprintln!("A save of {name} {problem}, and is not kept");
+            return Ok(false);
+        };
+        let file = folder.join(profile).join(format!("{name}.sav.rejected"));
+        fs::create_dir_all(folder.join(profile)).await?;
         fs::write(&file, save).await?;
         eprintln!("A save of {name} {problem}. It is kept in {}", file.display());
         Ok(false)
