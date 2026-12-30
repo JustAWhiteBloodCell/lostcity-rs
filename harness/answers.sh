@@ -5,6 +5,13 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../.harness/engine"
 mkdir -p ../answers
-for part in routes scripts; do
-    ../node/bin/node --max-old-space-size=1200 --import tsx --import "$here/server/hook.mjs" "$here/server/$part.mts" "$(realpath ../answers)/$part.txt"
-done
+answer() {
+    ../node/bin/node --max-old-space-size=1200 --import tsx --import "$here/server/hook.mjs" "$here/server/$1.mts" "$(realpath ../answers)/$2.txt"
+}
+# Two at a time, as there may not be more processors.
+answer routes routes &
+answer scripts scripts
+wait $!
+answer map map &
+FREE=1 answer map map-free
+wait $!

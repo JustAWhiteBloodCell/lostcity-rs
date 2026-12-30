@@ -121,3 +121,45 @@ fn scripts() {
     }
     settle(lines.len(), wrong);
 }
+
+fn check_map(name: &str, members: bool) {
+    let lines = answers(name);
+    let Some(totals) = lines.first() else { return };
+    let paths = Paths { pack: harness().join("engine/data/pack"), content: harness().join("content") };
+    let types = Arc::new(Types::load(&paths, &FileStore::open(&paths.pack).unwrap(), members).unwrap());
+    let (ground, spawns) = lc_server::map::load(&types, &paths).unwrap();
+    let mix = |sum: i32, parts: &[(i32, i32)]| parts.iter().fold(sum.wrapping_mul(31), |sum, (v, by)| sum.wrapping_add(v * by));
+    let npcs = spawns.iter().fold(0, |sum, s| mix(sum, &[(s.kind, 7), (s.at.x, 3), (s.at.z, 5), (s.at.level, 1)]));
+    let [_, locs, objs] = ground.totals();
+    assert_eq!(ints(totals), [spawns.len() as i32, npcs, locs as i32, objs as i32]);
+    let mut wrong = Vec::new();
+    for line in lines[1..].iter().map(|l| ints(l)) {
+        let (bx, bz, level) = (line[0] << 6, line[1] << 6, line[2]);
+        let tiles: Vec<u8> = (0..4096).flat_map(|i| ground.collision.get(bx + (i >> 6), bz + (i & 63), level).to_be_bytes()).collect();
+        let (mut locs, mut objs) = (0, 0);
+        for zone in 0..64 {
+            let zone = lc_server::coord::zone_index(bx + ((zone & 7) << 3), bz + (zone >> 3 << 3), level);
+            for l in ground.locs_in(zone).map(|id| &ground.locs[id]) {
+                locs = mix(locs, &[(l.form.kind, 7), (l.form.shape, 11), (l.form.angle, 13), (l.at.x, 3), (l.at.z, 5)]);
+            }
+            for o in ground.objs_in(zone).map(|id| &ground.objs[id]) {
+                objs = mix(objs, &[(o.kind, 7), (o.count, 11), (o.at.x, 3), (o.at.z, 5)]);
+            }
+        }
+        let got = vec![line[0], line[1], level, lc_io::crc32(&tiles), locs, objs];
+        if got != line {
+            wrong.push(format!("{line:?} but got {got:?}"));
+        }
+    }
+    settle(lines.len() - 1, wrong);
+}
+
+#[test]
+fn whole_map() {
+    check_map("map.txt", true);
+}
+
+#[test]
+fn whole_free_map() {
+    check_map("map-free.txt", false);
+}
