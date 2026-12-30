@@ -89,6 +89,24 @@ impl Character {
         Reader::new(sum).g4() == crc32(body)
     }
 
+    /// How long somebody played, and their experience, without anything of the content. For saves that are whole.
+    pub fn progress(data: &[u8]) -> (i32, [i32; stats::COUNT]) {
+        let mut r = Reader::new(data);
+        r.g2();
+        let version = r.g2();
+        // Where they are, and how they look.
+        for _ in 0..2 + 2 + 1 + 7 + 5 + 1 + 2 {
+            r.g1();
+        }
+        let playtime = if version >= 2 { r.g4() } else { r.g2() };
+        let xp = std::array::from_fn(|_| {
+            let xp = r.g4();
+            r.g1();
+            xp
+        });
+        (playtime, xp)
+    }
+
     pub fn load(types: &Types, data: &[u8]) -> Result<Self, Error> {
         let mut c = Character::new(types);
         if data.len() < 2 {

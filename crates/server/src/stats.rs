@@ -3,6 +3,10 @@
 use std::sync::LazyLock;
 
 pub const COUNT: usize = 21;
+/// Whether there is such a skill at all. Two of them are only placeholders.
+pub fn exists(stat: usize) -> bool {
+    stat < COUNT && stat != 18 && stat != 19
+}
 pub const ATTACK: usize = 0;
 pub const DEFENCE: usize = 1;
 pub const STRENGTH: usize = 2;

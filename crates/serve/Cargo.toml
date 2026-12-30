@@ -1,0 +1,24 @@
+[package]
+name = "lc-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.23.1"
+bcrypt = "0.19.3"
+futures-util = "0.3.34"
+getrandom = "0.4.4"
+lc-io.workspace = true
+lc-server.workspace = true
+num-bigint = "0.4"
+percent-encoding = "2.3.2"
+serde_json = "1.0.158"
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["any", "mysql", "mysql-rsa", "runtime-tokio", "sqlite-bundled"] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "signal", "fs"] }
+tokio-tungstenite = "0.29"

@@ -13,7 +13,7 @@ fn world() -> Option<World> {
         return None;
     }
     let config = Arc::new(Config::default());
-    let home = Home::new(&engine, None);
+    let home = Home::new(&engine, &config.content);
     let content = home.content(&config).unwrap();
     Some(home.world(config, &content).unwrap())
 }

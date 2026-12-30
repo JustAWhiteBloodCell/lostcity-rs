@@ -28,13 +28,12 @@ pub struct Home {
 }
 
 impl Home {
-    /// The content is expected next to the engine, in `content`, like the original does.
-    pub fn new(engine: &Path, content: Option<PathBuf>) -> Self {
-        let content = content.unwrap_or_else(|| engine.join("../content"));
-        Home { engine: engine.into(), paths: Paths { pack: engine.join("data/pack"), content } }
+    /// `content` is the folder of the content, from that of the engine.
+    pub fn new(engine: &Path, content: &str) -> Self {
+        Home { engine: engine.into(), paths: Paths { pack: engine.join("data/pack"), content: engine.join(content) } }
     }
     pub fn config(&self) -> Result<Config, Error> {
-        Config::load(&self.engine.join("data/config/world.json"))
+        Config::load(&self.engine)
     }
     pub fn content(&self, config: &Config) -> Result<Content, Error> {
         let files = Arc::new(FileStore::open(&self.paths.pack)?);

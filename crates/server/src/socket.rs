@@ -10,7 +10,9 @@ use std::{
 };
 
 /// What a client can send at most before it is read.
-pub const INPUT: usize = 5000;
+const INPUT: usize = 65535;
+/// What a client can leave unread at most.
+const OUTPUT: usize = 4 << 20;
 
 pub struct Line {
     input: Mutex<VecDeque<u8>>,
@@ -40,10 +42,17 @@ impl Line {
         std::mem::take(&mut lock(&self.output))
     }
     pub fn send(&self, data: &[u8]) {
-        if !data.is_empty() {
-            lock(&self.output).extend(data);
-            (self.wake)();
+        if data.is_empty() {
+            return;
         }
+        let mut output = lock(&self.output);
+        output.extend(data);
+        let waiting = output.len();
+        drop(output);
+        if waiting > OUTPUT {
+            self.close();
+        }
+        (self.wake)();
     }
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);

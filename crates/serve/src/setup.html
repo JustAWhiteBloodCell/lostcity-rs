@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>World setup</title>
+<style>
+:root { color-scheme: light dark; --line: light-dark(#d5d0c4, #45413a); --soft: light-dark(#6b6558, #a8a190); --bad: light-dark(#a3261b, #ff9a8d); --good: light-dark(#2c6b2f, #8fd08a); }
+body { font: 16px/1.45 system-ui, sans-serif; background: light-dark(#f7f4ec, #1e1c18); color: light-dark(#26231c, #ece7da); margin: 0 auto; max-width: 44rem; padding: 1.5rem 1rem 6rem; }
+h1 { font-size: 1.6rem; margin: 0 0 1rem; }
+fieldset { border: 0; border-top: 1px solid var(--line); margin: 1.5rem 0 0; padding: 0; }
+legend { font-weight: 600; font-size: 1.1rem; padding: 0 .5rem 0 0; }
+.field { display: grid; grid-template-columns: 1fr 14rem; gap: 0 1rem; align-items: center; padding: .5rem 0; }
+.field input:not([type=checkbox]), .field select { width: 100%; box-sizing: border-box; font: inherit; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: inherit; }
+.field input[type=checkbox] { width: 1.2rem; height: 1.2rem; justify-self: start; }
+.hint { grid-column: 1 / -1; color: var(--soft); font-size: .875rem; margin: .1rem 0 0; }
+.error, #start-error { color: var(--bad); white-space: pre-wrap; }
+.error { grid-column: 1 / -1; font-size: .875rem; }
+[aria-invalid=true] { border-color: var(--bad) !important; }
+footer { position: fixed; inset: auto 0 0; background: inherit; background: light-dark(#f7f4ec, #1e1c18); border-top: 1px solid var(--line); padding: .75rem 1rem; display: flex; gap: .75rem; align-items: center; justify-content: center; }
+button { font: inherit; padding: .45rem 1rem; border-radius: 4px; border: 1px solid currentColor; background: transparent; color: inherit; cursor: pointer; }
+button.main { background: light-dark(#26231c, #ece7da); color: light-dark(#f7f4ec, #1e1c18); }
+button:disabled { opacity: .5; cursor: default; }
+.good { color: var(--good); } .bad { color: var(--bad); }
+@media (max-width: 34rem) { .field { grid-template-columns: 1fr; } footer { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<h1>World setup</h1>
+<pre id="start-error" role="alert" hidden></pre>
+<form id="form" novalidate></form>
+<footer>
+<span id="said" role="status"></span>
+<button id="save">Save</button>
+<button id="start" class="main" hidden>Save and start</button>
+</footer>
+<script type="module">
+const sections = [
+    ['World', [
+        ['node.id', 'World ID', 'Each linked world needs its own. 10 is World 1, 11 is World 2, and so on.'],
+        ['node.members', 'Members world'],
+        ['node.xpRate', 'Experience rate'],
+        ['node.maxConnected', 'Most players at once'],
+        ['node.production', 'Live world', 'Developer commands are off, and there are limits to logins. Otherwise everybody is a developer.'],
+        ['node.debug', 'Debug tools', 'The map editor for those in your network, and more messages in the game.'],
+        ['node.debugProfile', 'Say how long ticks take'],
+        ['node.debugProcChar', 'Prefix of debug commands'],
+        ['node.clientRoutefinder', 'Clients find their own way'],
+    ]],
+    ['Accounts', [
+        ['login.enabled', 'Use a login server', 'Without one there are no passwords, and characters are only files.'],
+        ['friend.enabled', 'Use a friend server', 'For friends and private chat. It needs accounts.'],
+        ['logger.enabled', 'Use a logger server', 'Keeps what happens, for those who look after the world.'],
+        ['easyStartup', 'Run these servers along with this world'],
+        ['website.registration', 'Accounts are only made on a website', 'Otherwise, logging in with a new name makes one.'],
+        ['node.autoSubscribeMembers', 'Everybody becomes a member', 'On a members world. Otherwise others are turned away.'],
+        ['node.profile', 'Profile', 'Characters are kept in data/players under this name.'],
+        ['node.hopTime', 'Wait between worlds (milliseconds)'],
+        ['node.rateLimitAddressLogin', 'Logins per address', 'In a minute, on a live world. 0 is no limit.'],
+        ['node.rateLimitDeviceLogin', 'Logins per device', 'In 15 seconds, on a live world. 0 is no limit.'],
+        ['node.minimumWealthValueEvent', 'Least value of drops to log'],
+    ]],
+    ['Database', [
+        ['db.backend', 'Kind', 'SQLite is a file and needs nothing else. Worlds on several computers need MySQL.', ['sqlite', 'mysql']],
+        ['db.host', 'Address'], ['db.port', 'Port'], ['db.user', 'User'], ['db.pass', 'Password'], ['db.name', 'Name'],
+        ['db.verbose', 'Print queries'],
+    ]],
+    ['Network', [
+        ['web.port', 'Website port'],
+        ['node.port', 'Game port'],
+        ['web.managementPort', 'Port of this page'],
+        ['web.allowedOrigin', 'Website that browsers may play from', 'Empty for any.'],
+        ['web.trustProxy', 'Trusted proxies', 'Empty for none, true for any, how many there are in a row, or their addresses.'],
+        ['login.host', 'Login server address'], ['login.port', 'Login server port'],
+        ['friend.host', 'Friend server address'], ['friend.port', 'Friend server port'],
+        ['logger.host', 'Logger server address'], ['logger.port', 'Logger server port'],
+    ]],
+    ['Content', [
+        ['build.srcDir', 'Folder', 'From the folder of the engine.'],
+        ['engine.revision', 'Client revision'],
+    ]],
+];
+const $ = id => document.getElementById(id);
+const at = (config, key) => key.split('.').reduce((v, k) => v[k], config);
+const inputs = new Map();
+let config, running;
+
+async function request(method, path, body) {
+    const response = await fetch('/setup/' + path, { method, headers: body && { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+    return [response.ok, await response.json()];
+}
+function say(text, kind = '') {
+    $('said').textContent = text;
+    $('said').className = kind;
+}
+function element(tag, more, ...inside) {
+    const e = Object.assign(document.createElement(tag), more);
+    e.append(...inside);
+    return e;
+}
+function build() {
+    for (const [title, fields] of sections) {
+        const set = element('fieldset', {}, element('legend', { textContent: title }));
+        for (const [key, label, hint, choices] of fields) {
+            const value = at(config, key);
+            let input;
+            if (choices) {
+                input = element('select', {}, ...choices.map(c => element('option', { value: c, textContent: c })));
+            } else {
+                input = element('input', { type: typeof value === 'boolean' ? 'checkbox' : typeof value === 'number' ? 'number' : key === 'db.pass' ? 'password' : 'text' });
+            }
+            input.id = key;
+            if (typeof value === 'boolean') input.checked = value; else input.value = value;
+            const error = element('div', { className: 'error', id: key + '-error' });
+            input.setAttribute('aria-describedby', error.id);
+            inputs.set(key, input);
+            set.append(element('div', { className: 'field' }, element('label', { htmlFor: key, textContent: label }), input, ...(hint ? [element('p', { className: 'hint', textContent: hint })] : []), error));
+        }
+        if (title === 'Database') {
+            const said = element('span', { role: 'status' });
+            const test = element('button', { type: 'button', textContent: 'Test MySQL connection' });
+            test.onclick = async () => {
+                said.textContent = ' Connecting...';
+                collect();
+                const [, { ok, message }] = await request('POST', 'test-database', config.db);
+                said.textContent = ' ' + message;
+                said.className = ok ? 'good' : 'bad';
+            };
+            set.append(test, said);
+        }
+        $('form').append(set);
+    }
+}
+function collect() {
+    for (const [key, input] of inputs) {
+        const keys = key.split('.'), last = keys.pop(), section = keys.reduce((v, k) => v[k], config);
+        section[last] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? Number(input.value) : input.value;
+    }
+}
+async function save() {
+    collect();
+    say('Saving...');
+    const [ok, answer] = await request('PUT', 'config', config);
+    let first;
+    for (const [key, input] of inputs) {
+        const why = answer.errors?.[key] ?? '';
+        $(key + '-error').textContent = why;
+        input.setAttribute('aria-invalid', !!why);
+        if (why) first ??= input;
+    }
+    first?.focus();
+    say(ok ? running ? 'Saved. It counts from the next start on.' : 'Saved.' : answer.error ?? 'Some settings are not right.', ok ? 'good' : 'bad');
+    return ok;
+}
+function guard(act) {
+    return async event => {
+        event.preventDefault();
+        try { await act(); } catch (e) { say('The server does not answer: ' + e.message, 'bad'); }
+    };
+}
+$('form').onsubmit = $('save').onclick = guard(save);
+$('start').onclick = guard(async () => {
+    if (!await save()) return;
+    await request('POST', 'start');
+    document.querySelectorAll('button').forEach(b => b.disabled = true);
+    const { web } = config, url = `http://${location.hostname}`;
+    say('Starting...');
+    for (let tries = 0; tries < 120; tries++) {
+        await new Promise(done => setTimeout(done, 1000));
+        try {
+            // The page may come back on another port, where only the fact that something answers can be seen.
+            await fetch(`${url}:${web.managementPort}/setup/status`, { mode: 'no-cors' });
+        } catch { continue; }
+        if (web.managementPort != location.port) return location.assign(`${url}:${web.managementPort}/setup`);
+        const [, status] = await request('GET', 'status');
+        if (!status.running) return location.reload();
+        const link = element('a', { href: `${url}:${web.port}/rs2.cgi`, textContent: 'Play' });
+        $('said').replaceChildren('The world runs. ', link);
+        return;
+    }
+    say('The world did not start in time. See what it printed.', 'bad');
+});
+const [, loaded] = await request('GET', 'config');
+({ config, running } = loaded);
+$('start').hidden = running;
+if (loaded.startError) {
+    $('start-error').textContent = 'The world did not start:\n' + loaded.startError;
+    $('start-error').hidden = false;
+}
+build();
+</script>
+</body>
+</html>

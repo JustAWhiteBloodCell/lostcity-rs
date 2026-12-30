@@ -18,6 +18,8 @@ const OWN: i32 = 5;
 const CLIENT: i32 = 20;
 /// How long automatic bans and mutes last, in milliseconds.
 const TWO_DAYS: i64 = 172_800_000;
+/// How much of what is watched is kept at most before it is sent on.
+const TRACKED: usize = 5000;
 const MEMBERS_ONLY: &str = "To use this item please login to a members' server.";
 
 /// Whom a spell can be cast on, in the mask of its component.
@@ -115,7 +117,7 @@ impl World {
         if !tracking.active || kind == 4 && !(1..=160).contains(&data.len()) {
             return;
         }
-        if tracking.data.data.len() + data.len() + 2 > crate::socket::INPUT {
+        if tracking.data.data.len() + data.len() + 2 > TRACKED {
             self.flush_tracking(id);
         }
         let w = &mut self.players[id].tracking.data;

@@ -20,7 +20,8 @@ use std::{error::Error, process::ExitCode, sync::{Arc, OnceLock}, time::Duration
 pub type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DIR] [--mute] [--rs-sdk] [--tick MS] COMMAND
-  check             play through a series of checks (the world must allow debug commands)
+  check [PART]      play through a series of checks, or those with PART in their name (the world must allow
+                    debug commands)
   swarm N [SECS]    run N sessions that wander about, and report what they cost
   play [NAME...]    open a window to play in. Characters that are named log in by themselves, with
                     LC_PASSWORD as their password. F1 to F12 choose which one to see and play,
@@ -32,6 +33,13 @@ const USAGE: &str = "usage: lc [--host H] [--web PORT] [--game PORT] [--cache DI
                     Context Protocol on standard input and output
   host DIR GUIDE    play the characters of many users, as told over sockets in a folder. GUIDE is the
                     text about scripts for their agents
+  serve DIR [PART]  run a world. DIR is the folder of the original server, with the content that it built, its
+                    settings, saves and database. PART is one of
+                      world    the world, which is what runs if no part is named
+                      setup    a page to change the settings on, and then the world
+                      login, friend, logger
+                               one of the servers that worlds share
+                      migrate  only bring the tables of the database up to date
   lint FILE...      tell whether files can be read as Lua, without running them
   relay SOCKET      connect standard input and output to one of these sockets
   shot NAME STEP... log in as NAME and follow steps such as 'tab 3', 'say hi', 'do CHEAT',
@@ -69,6 +77,20 @@ fn run() -> Result {
     }
     match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["relay", socket] => return host::relay(socket),
+        #[cfg(feature = "server")]
+        ["serve", dir, ref part @ ..] => {
+            use lc_serve::Role::*;
+            let role = match part {
+                [] | ["world"] => World,
+                ["setup"] => Setup,
+                ["login"] => Login,
+                ["friend"] => Friend,
+                ["logger"] => Logger,
+                ["migrate"] => Migrate,
+                _ => return Err(USAGE.into()),
+            };
+            return lc_serve::serve(dir.as_ref(), role).map_err(|e| e as Box<dyn Error>);
+        }
         ["lint", ref files @ ..] if !files.is_empty() => {
             let mut bad = 0;
             for file in files {
@@ -97,7 +119,8 @@ fn run() -> Result {
         Ok(Driver::new(&world, assets, files.clone(), policy)?)
     };
     match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["check"] => check::run(connect),
+        ["check"] => check::run(connect, ""),
+        ["check", part] => check::run(connect, part),
         ["swarm", n] => swarm::run(connect, n.parse()?, 60),
         ["swarm", n, secs] => swarm::run(connect, n.parse()?, secs.parse()?),
         #[cfg(feature = "window")]

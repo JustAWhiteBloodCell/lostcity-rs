@@ -87,8 +87,11 @@ impl Player {
         Ok(self.driver.session(id).ok_or("no session")?.game())
     }
 
-    /// Asks the server where a session is, and compares.
+    /// Asks the server where a session is, and compares. The last step may still be on its way, so this can take more than one try.
     fn same_place(&mut self, id: SessionId) -> Result {
+        self.compare_places(id).or_else(|_| self.compare_places(id))
+    }
+    fn compare_places(&mut self, id: SessionId) -> Result {
         self.act(id, |s| s.command("getcoord"))?;
         let mut answer = None;
         self.until("asking for coordinates", id, 8, |_, m| {
@@ -146,11 +149,12 @@ const SCENARIOS: [Scenario; 6] = [
 ];
 
 /// Runs every scenario at the same time, each with its own new character.
-pub fn run(connect: impl Fn() -> Result<Driver> + Sync) -> Result {
+/// Plays all scenarios at once, or only those that have `part` in their name.
+pub fn run(connect: impl Fn() -> Result<Driver> + Sync, part: &str) -> Result {
     // Fresh names, so that earlier runs leave nothing behind.
     let run = std::process::id() % 100_000;
     let failed = std::thread::scope(|scope| {
-        let all = SCENARIOS.iter().enumerate().map(|(i, &(what, play))| {
+        let all = SCENARIOS.iter().enumerate().filter(|(_, s)| s.0.contains(part)).map(|(i, &(what, play))| {
             let connect = &connect;
             scope.spawn(move || {
                 let start = Instant::now();
@@ -168,7 +172,8 @@ pub fn run(connect: impl Fn() -> Result<Driver> + Sync) -> Result {
             })
         });
         let all: Vec<_> = all.collect();
-        all.into_iter().filter_map(|t| t.join().ok().filter(|&f| !f)).count() != SCENARIOS.len()
+        // Somebody whose thread panicked has failed, too.
+        all.into_iter().filter_map(|t| t.join().unwrap_or(true).then_some(())).count() > 0
     });
     if failed { Err("some checks failed".into()) } else { Ok(()) }
 }
@@ -294,6 +299,7 @@ fn door(p: &mut Player, id: SessionId, _: &str) -> Result {
         .map(|l| ((l.x - px).abs().max((l.z - pz).abs()), l))
         .collect();
     doors.sort_by_key(|d| d.0);
+    // Doors that were opened stay open for a while, so there may be none left nearby soon after another check.
     for (_, d) in doors.into_iter().take(4) {
         if !p.act(id, |s| s.use_loc(d.x, d.z, d.id, Verb::Op(1)))? {
             continue;
