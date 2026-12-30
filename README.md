@@ -1,7 +1,8 @@
 # lostcity-rs
 
-The [LostCity](https://github.com/LostCityRS) client (revision 289) in Rust. One process runs as many
-sessions as you like, and drawing them is optional.
+The [LostCity](https://github.com/LostCityRS) client and server (revision 289) in Rust. One process runs as many
+sessions as you like, and drawing them is optional. The server runs the original's RuneScript, and works with its
+database and saves.
 
     harness/setup.sh                        # the original client and engine, to compare with
     harness/world.sh start                  # a private world on 127.0.0.1
@@ -15,6 +16,12 @@ opens another title screen. For another world, use `--host`,
 building with `--no-default-features --features window`; on Linux, sound takes `libasound2-dev` to build. Music needs
 the instruments that the world's web server has for the original client.
 
+    lc serve engine                         # a world, from the folder of the original server
+    lc serve engine --ephemeral             # one for tests, which keeps everything in memory only
+
+[docs/server.md](docs/server.md) tells more about worlds. `--no-default-features --features window,sound` leaves the
+server out.
+
 | Crate | What it is |
 | --- | --- |
 | `lc-io` | Buffers, ciphers, archives |
@@ -25,12 +32,16 @@ the instruments that the world's web server has for the original client.
 | `lc-view` | The original screen, mouse and keyboard, for any session |
 | `lc-script` | Lua scripts that play sessions. [docs/scripting.md](docs/scripting.md) is the guide, with the whole API |
 | `lc-sound` | Sound effects, the same as the original's to the last sample, and music |
-| `lc-cli` | The `lc` command: `play`, `run`, `mcp`, `check`, `swarm`, `shot` |
+| `lc-server` | The world: scripts, players, creatures, combat, what everybody sees. No sockets or files of players |
+| `lc-serve` | Everything around it: connections, accounts, friends, logs, the database, the website |
+| `lc-cli` | The `lc` command: `play`, `serve`, `run`, `mcp`, `check`, `swarm`, `shot` |
 
 ## Checking it
 
+    harness/answers.sh                      # records what the original server answers, for the tests
     cargo test --workspace                  # includes thousands of results recorded from the original
-    lc check                                # plays: talks, trades items, walks, reconnects
+    lc check [PART]                         # plays: talks, trades items, walks, reconnects
+    lc run scripts/random.lua NAME...       # random events
     lc run scripts/tour.lua NAME NAME       # tries what scripts can do, and that bots can talk
     lc run scripts/goods.lua NAME NAME      # bank, shop, trade, food and equipment
     lc run scripts/crafts.lua NAME...       # crafts, fighting, prayer, chat; up to 5 names share the work
@@ -55,4 +66,4 @@ camera.
 - What the original reports or does against bots: mouse, camera and focus tracking, and its random
   drifting of the camera, the map and the map's symbols.
 - The debug commands of the client itself, such as `::fps`.
-- The server.
+- What builds the content for the server, which is the original's compiler.
