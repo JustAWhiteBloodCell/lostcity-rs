@@ -178,8 +178,17 @@ fn share_accounts() {
         }));
         engine
     };
+    // Such as {"backend": "mysql", "host": "127.0.0.1", "user": "root", "pass": "password", "name": "a_new_one"}.
+    let mysql = std::env::var("LC_TEST_DB").ok().map(|text| serde_json::from_str::<Value>(&text).expect("the settings of a database"));
     let home_a = engine("a", 10, [web_a, game_a, manage_a], true);
     let home_b = engine("b", 11, [web_b, game_b, manage_b], false);
+    if let Some(db) = mysql {
+        let file = home_a.join("data/config/world.json");
+        let mut settings: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        settings["db"] = db;
+        fs::write(file, settings.to_string()).unwrap();
+        serve(&home_a, Role::Migrate, Differences::default()).unwrap();
+    }
     start(&home_a, Differences::default());
     let cache = folder.0.join("cache");
     let mut a = Players::new(web_a, game_a, &cache);
