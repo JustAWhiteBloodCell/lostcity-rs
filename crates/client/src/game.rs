@@ -253,6 +253,11 @@ pub struct Game {
 }
 
 impl Game {
+    /// Whether the server named a map that is not there yet, as after a login or a teleport.
+    pub fn is_loading(&self) -> bool {
+        self.scene.is_none() && self.centre_zone != (0, 0)
+    }
+
     pub(crate) fn new(assets: &Assets) -> Self {
         let varps = vec![0; assets.config.varps.len()].into_boxed_slice();
         Game {

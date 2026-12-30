@@ -78,6 +78,11 @@ fn run() -> Result {
             "--rs-sdk" => rs_sdk = true,
             "--tick" => rules.tick = value()?.parse::<u32>()?.max(1),
             "--dealer" => rules.dealer = Some(value()?.to_lowercase()),
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            flag if flag.starts_with("--") => return Err(format!("there is no option {flag}\n{USAGE}").into()),
             _ => words.push(arg),
         }
     }

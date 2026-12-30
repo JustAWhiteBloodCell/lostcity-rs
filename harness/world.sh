@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the private world: harness/world.sh start | stop | status | log
+# Builds the content and runs it on the original server: harness/world.sh build | start | stop | status | log
 set -euo pipefail
 cd "$(dirname "$0")/../.harness"
 export PATH="$PWD/node/bin:$PATH"
@@ -8,9 +8,7 @@ WEB=${WEB_PORT:-18888} GAME=${GAME_PORT:-43694} MGMT=${MGMT_PORT:-18898}
 
 alive() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
 
-case "${1:-status}" in
-start)
-    alive && { echo "already running"; exit 0; }
+build() {
     mkdir -p engine/data/config
     # The engine listens on every interface; private ports keep it apart from other worlds.
     # No login server, no rate limits, no file watchers.
@@ -26,6 +24,13 @@ J
         (cd engine && node --import tsx tools/pack/Build.ts) > pack.log 2>&1 || { tail -20 pack.log; exit 1; }
         touch .packed
     fi
+}
+
+case "${1:-status}" in
+build) build; echo "content ready" ;;
+start)
+    alive && { echo "already running"; exit 0; }
+    build
     cd engine
     NODE_OPTIONS=--max-old-space-size=1800 setsid nohup node --import tsx src/app.ts > "$LOG" 2>&1 < /dev/null &
     echo $! > "$PID"

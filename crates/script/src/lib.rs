@@ -279,6 +279,10 @@ impl Bot {
         let result = match event {
             Event::Tick => {
                 self.tick += 1;
+                // The map is on its way, after a teleport for one. Until it is there, a script would find nothing around it.
+                if session.game().is_loading() {
+                    return;
+                }
                 let mail = !self.inbox.borrow().is_empty();
                 let trouble = self.watch.borrow_mut().look(session.game(), self.tick);
                 if self.tick < self.wake && !mail && !trouble {

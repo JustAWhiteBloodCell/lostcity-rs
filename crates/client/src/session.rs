@@ -449,6 +449,21 @@ mod tests {
     }
 
     #[test]
+    fn a_map_that_is_on_its_way_counts_as_loading() {
+        let Some(assets) = assets() else { return };
+        let mut session = in_game(&assets, false);
+        assert!(!session.game.is_loading());
+        session.receive(&[crate::prot::server::REBUILD_NORMAL, 1, 146, 1, 146], 0);
+        assert!(session.is_in_game() && session.game.is_loading());
+        session.game.awaiting_players = false;
+        for file in session.load_scene() {
+            assets.add_map(file, None).unwrap();
+        }
+        session.load_scene();
+        assert!(!session.game.is_loading());
+    }
+
+    #[test]
     fn revisions_count_changes_only() {
         let Some(assets) = assets() else { return };
         let mut session = in_game(&assets, true);

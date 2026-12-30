@@ -214,7 +214,13 @@ function bot.skipTutorial(options)
     sdk.waitForTicks(2)
     sdk.sendCloseModal()
     til(36000, function() return sdk.findNearbyNpc("^RuneScape Guide$") end)
-    local talk = bot.talkTo("^RuneScape Guide$")
+    -- He walks about, and may be out of reach for a moment.
+    local talk
+    for _ = 1, 5 do
+        talk = bot.talkTo("^RuneScape Guide$")
+        if talk.success then break end
+        sdk.waitForTicks(2)
+    end
     if not talk.success then return talk end
     local out = til(30000, function()
         if not inTutorial() then return true end
