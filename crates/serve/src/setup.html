@@ -164,6 +164,7 @@ $('start').onclick = guard(async () => {
     await request('POST', 'start');
     document.querySelectorAll('button').forEach(b => b.disabled = true);
     const { web } = config, url = `http://${location.hostname}`;
+    $('start-error').hidden = true;
     say('Starting...');
     for (let tries = 0; tries < 120; tries++) {
         await new Promise(done => setTimeout(done, 1000));
