@@ -133,8 +133,10 @@ To run bots for many users in one process, see [Hosting](docs/host.md).
 
 [Development](docs/development.md) describes the crates, build options, tests and performance measurements.
 
-## Credits
+## License and credits
 
-The game's scripts, maps and reverse-engineered protocol are the work of [LostCity](https://github.com/LostCityRS).
-RuneScape and its assets belong to Jagex Ltd. This project isn't affiliated with either, and the repository doesn't
-include the game's files.
+This project is a direct derivative of [LostCity](https://github.com/LostCityRS), whose authors wrote the original
+engine and client, reverse-engineered the protocol and assembled the content. It uses the same [MIT License](LICENSE).
+
+RuneScape and its assets belong to Jagex Ltd, and the license doesn't cover them. This project isn't affiliated with
+Jagex or LostCity, and the repository doesn't include the game's files.
