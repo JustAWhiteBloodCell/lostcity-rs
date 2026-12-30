@@ -74,8 +74,19 @@ impl Player {
         let find = |s: &Session| s.game().npcs.iter().find(|n| s.assets().config.npcs[n.kind as usize].name.as_deref() == Some(name)).map(|n| n.index);
         self.until(name, id, 60, |s, _| find(s).is_some())?;
         let npc = self.driver.session(id).and_then(find).ok_or("gone")?;
-        self.act(id, |s| s.use_npc(npc, Verb::Op(1)))?;
-        self.until("dialogue", id, 80, |s, _| s.game().ui.chat.is_some())
+        // Somebody who walks around a corner at that moment cannot be reached, so it takes another click.
+        for _ in 0..5 {
+            self.act(id, |s| s.use_npc(npc, Verb::Op(1)))?;
+            let mut lost = false;
+            self.until("dialogue", id, 80, |s, m| {
+                lost = m.iter().any(|m| m.text == "I can't reach that!");
+                lost || s.game().ui.chat.is_some()
+            })?;
+            if !lost {
+                return Ok(());
+            }
+        }
+        Err(format!("{name} is never reached").into())
     }
 
     pub fn act<T>(&mut self, id: SessionId, action: impl FnOnce(&mut Session) -> T) -> Result<T> {
