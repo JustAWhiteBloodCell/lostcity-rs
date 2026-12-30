@@ -5,16 +5,18 @@ use lc_server::config::Config;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use sha2::{Digest, Sha256};
 use sqlx::{
-    Any, AnyPool, AssertSqlSafe, Row,
+    Any, AnyConnection, AnyPool, AssertSqlSafe, Connection, Row,
     any::{AnyArguments, AnyPoolOptions, AnyRow},
     query::Query,
 };
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 pub struct Db {
     pool: AnyPool,
     mysql: bool,
     verbose: bool,
+    /// Keeps a database that is only in memory.
+    _anchor: Option<Mutex<AnyConnection>>,
 }
 
 #[derive(Clone, Debug)]
@@ -120,15 +122,17 @@ impl Db {
         };
         // Only one can write to SQLite at a time anyway.
         let options = AnyPoolOptions::new().max_connections(if mysql { 10 } else { 1 });
-        Ok(Db { pool: options.connect(&url).await?, mysql, verbose: config.db_verbose })
+        Ok(Db { pool: options.connect(&url).await?, mysql, verbose: config.db_verbose, _anchor: None })
     }
 
     /// A database of SQLite that nobody else sees, and that is gone with the process.
     pub async fn in_memory(engine: &Path) -> Result<Self> {
         sqlx::any::install_default_drivers();
-        // It belongs to its one connection, which therefore has to stay.
-        let options = AnyPoolOptions::new().min_connections(1).max_connections(1).idle_timeout(None).max_lifetime(None);
-        let db = Db { pool: options.connect("sqlite::memory:").await?, mysql: false, verbose: false };
+        // Connections that go by the same name share it. It is there for as long as any of them is, so one always stays.
+        let url = format!("sqlite://lc-{}?mode=memory", crate::uuid());
+        let anchor = AnyConnection::connect(&url).await?;
+        let pool = AnyPoolOptions::new().max_connections(1).connect(&url).await?;
+        let db = Db { pool, mysql: false, verbose: false, _anchor: Some(Mutex::new(anchor)) };
         db.migrate(engine).await?;
         Ok(db)
     }

@@ -7,6 +7,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 /// The version of the compiler whose scripts can be read.
 const COMPILER: i32 = 27;
 
+#[derive(Default)]
 pub struct Script {
     pub id: i32,
     /// Such as `[opnpc1,cook]`.

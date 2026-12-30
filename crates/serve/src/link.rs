@@ -109,14 +109,14 @@ impl Link {
         self.state().out.as_ref().is_some_and(|out| out.send(message).is_ok())
     }
     /// Says something right away, and then waits for the answer.
-    pub fn ask(&self, mut message: Value) -> impl Future<Output = Result<Value>> + Send + 'static {
+    pub fn ask(&self, mut message: Value, patience: Duration) -> impl Future<Output = Result<Value>> + Send + 'static {
         let id = format!("id_{}", uuid());
         message["replyTo"] = id.as_str().into();
         let (sender, answer) = oneshot::channel();
         self.state().waiting.insert(id.clone(), sender);
         let (link, sent) = (self.clone(), self.send(message));
         async move {
-            let answer = if sent { Some(timeout(PATIENCE, answer).await) } else { None };
+            let answer = if sent { Some(timeout(patience, answer).await) } else { None };
             link.state().waiting.remove(&id);
             match answer {
                 Some(Ok(Ok(answer))) => Ok(answer),

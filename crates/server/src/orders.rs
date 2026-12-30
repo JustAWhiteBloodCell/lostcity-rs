@@ -47,6 +47,8 @@ pub enum Order {
     Autosave { name: String, save: Arc<[u8]> },
     /// Saves somebody who left, and says so with [`World::left`].
     Logout { name: String, save: Arc<[u8]> },
+    /// Puts a save aside that nobody confirmed, as the world ends.
+    Rescue { name: String, save: Arc<[u8]> },
     /// Forgets that somebody was logged in who never got to play.
     ForceLogout { name: String },
     Ban { staff: String, name: String, until: i64 },

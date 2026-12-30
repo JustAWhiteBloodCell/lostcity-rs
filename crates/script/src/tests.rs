@@ -69,7 +69,7 @@ fn mistakes_end_scripts_with_a_place() {
     assert!(fails("while true do pcall(function() while true do end end) end").contains("too long"));
     assert!(fails("coroutine.wrap(function() while true do end end)() sdk.waitForTicks(9)").contains("too long"));
     assert!(fails("string.gsub('x', 'x', function() while true do end end)").contains("too long"));
-    assert!(fails("local t = {} while true do t[#t + 1] = ('x'):rep(1000) .. #t end").contains("memory"));
+    assert!(fails("local t = {} while true do t[#t + 1] = ('x'):rep(100000) .. #t end").contains("memory"));
     assert!(fails("sdk.findNearbyNpc('(((')").contains("pattern"));
     assert!(fails("sdk.findNearbyNpc(5)").contains("must be a string"));
     for unsafe_name in ["io", "os", "package", "require", "debug", "dofile", "loadfile"] {

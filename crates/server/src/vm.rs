@@ -634,3 +634,21 @@ pub fn valid<'a, T>(table: &'a Table<T>, id: i32, what: &str) -> Outcome<&'a T> 
 pub fn not_null(v: i32) -> Outcome<i32> {
     if v == -1 { Err("An input number was null(-1).".into()) } else { Ok(v) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_of_types() {
+        let mut state = State::new(Arc::default(), &[], ());
+        state.push(7);
+        state.push(8);
+        state.push_str("leather");
+        state.push(9);
+        // The letter for rows of the database takes two bytes, but is one argument.
+        let args = state.args("\u{d0}si");
+        assert!(matches!(&args[..], [Val::Int(8), Val::Str(s), Val::Int(9)] if s == "leather"), "{args:?}");
+        assert_eq!(state.int(), 7);
+    }
+}

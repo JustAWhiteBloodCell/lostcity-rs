@@ -139,6 +139,8 @@ fn handle(world: &mut World, message: ToWorld) {
 /// Runs the world until it is shut down. True if that is what happened, and not an accident.
 pub fn run(mut world: World, messages: &Receiver<ToWorld>, orders: &UnboundedSender<Vec<Order>>, metrics: &Metrics) -> bool {
     let mut next = Instant::now() + world.pace;
+    // Since when only saves are waited for.
+    let mut ending = None;
     let pass_on = |world: &mut World| {
         if !world.orders.is_empty() {
             let _ = orders.send(std::mem::take(&mut world.orders));
@@ -169,8 +171,19 @@ pub fn run(mut world: World, messages: &Receiver<ToWorld>, orders: &UnboundedSen
             println!("The server is down");
             return true;
         }
-        // Once everybody was told, there is nothing left to be on time for.
-        next += if world.is_shutdown() { world.pace.min(Duration::from_millis(10)) } else { world.pace };
+        let mut pace = world.pace;
+        if world.is_shutdown() {
+            if world.player_count() > 0 {
+                // Once everybody was told, there is nothing left to be on time for.
+                pace = pace.min(Duration::from_millis(10));
+            } else if ending.get_or_insert_with(Instant::now).elapsed() > LAST_SAVES {
+                world.rescue_saves();
+                pass_on(&mut world);
+                println!("The server is down");
+                return true;
+            }
+        }
+        next += pace;
         let now = Instant::now();
         if now.saturating_duration_since(next) > LATE {
             next = now;
@@ -186,6 +199,8 @@ pub fn run(mut world: World, messages: &Receiver<ToWorld>, orders: &UnboundedSen
             world.left(&name, true);
         }
     }
+    world.rescue_saves();
+    pass_on(&mut world);
     false
 }
 

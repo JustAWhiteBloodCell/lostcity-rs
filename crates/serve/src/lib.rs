@@ -105,11 +105,14 @@ async fn shared_services(config: Arc<Config>, engine: &Path, wanted: &[Role]) ->
         };
         listeners.push((role, service::bind(port).await?));
     }
-    services(config, db, files::Saves::new(engine), listeners).await;
+    services(config, db, files::Saves::new(engine), PASSWORD_COST, listeners).await;
     Ok(())
 }
 
-async fn services(config: Arc<Config>, db: db::Db, saves: files::Saves, listeners: Vec<(Role, TcpListener)>) {
+/// What the original takes for passwords. One more means twice the work.
+const PASSWORD_COST: u32 = 10;
+
+async fn services(config: Arc<Config>, db: db::Db, saves: files::Saves, cost: u32, listeners: Vec<(Role, TcpListener)>) {
     let db = Arc::new(db);
     let mut saves = Some(saves);
     let mut running = tokio::task::JoinSet::new();
@@ -117,7 +120,7 @@ async fn services(config: Arc<Config>, db: db::Db, saves: files::Saves, listener
         match role {
             Role::Login => {
                 if let Some(saves) = saves.take() {
-                    running.spawn(service::run(login::Login::new(config.clone(), db.clone(), saves), listener));
+                    running.spawn(service::run(login::Login::new(config.clone(), db.clone(), saves, cost), listener));
                 }
             }
             Role::Friend => drop(running.spawn(service::run(friend::Friend::new(&config, db.clone()), listener))),

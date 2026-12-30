@@ -14,7 +14,10 @@ use sqlx::Row;
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex, PoisonError},
+    thread::available_parallelism,
+    time::Duration,
 };
+use tokio::{sync::Semaphore, time::timeout};
 
 /// What the login server answers to somebody who wants to play.
 pub mod answer {
@@ -36,7 +39,14 @@ pub struct Login {
     saves: Saves,
     /// Who is being let in right now.
     busy: Mutex<HashSet<String>>,
+    /// Checking a password keeps a processor busy for a while, so only as many are checked at once as there are.
+    checks: Semaphore,
+    /// How much work it is to check a password.
+    cost: u32,
 }
+
+/// Whoever has waited this long for their password to be checked has likely given up.
+const QUEUE: Duration = Duration::from_secs(8);
 
 #[derive(Debug)]
 struct Account {
@@ -77,8 +87,9 @@ impl Drop for Busy<'_> {
 }
 
 impl Login {
-    pub fn new(config: Arc<Config>, db: Arc<Db>, saves: Saves) -> Arc<Self> {
-        Arc::new(Login { config, db, saves, busy: Mutex::default() })
+    pub fn new(config: Arc<Config>, db: Arc<Db>, saves: Saves, cost: u32) -> Arc<Self> {
+        let checks = Semaphore::new(available_parallelism().map_or(2, |n| n.get()));
+        Arc::new(Login { config, db, saves, busy: Mutex::default(), checks, cost })
     }
 
     async fn account(&self, name: &str, profile: &str) -> Result<Option<Account>> {
@@ -117,17 +128,22 @@ impl Login {
         let password = message.text("password")?.to_lowercase();
         let mut account = self.account(name, profile).await?;
         if account.is_none() && !self.config.registration {
-            let password = password.clone();
-            let hash = tokio::task::spawn_blocking(move || bcrypt::hash(password, 10)).await??;
+            let Ok(turn) = timeout(QUEUE, self.checks.acquire()).await else { return refuse(answer::BUSY) };
+            let (password, cost) = (password.clone(), self.cost);
+            let hash = tokio::task::spawn_blocking(move || bcrypt::hash(password, cost)).await??;
+            drop(turn);
             let sql = "INSERT INTO account (username, password, registration_ip, registration_date) VALUES (?, ?, ?, ?)";
             self.db.run(sql, args![name, hash, address, date::to_db(now())]).await?;
             account = self.account(name, profile).await?;
+        } else if let Some(account) = &account {
+            let Ok(turn) = timeout(QUEUE, self.checks.acquire()).await else { return refuse(answer::BUSY) };
+            let hash = account.password.clone();
+            if !tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash)).await?.unwrap_or(false) {
+                return refuse(answer::WRONG_PASSWORD);
+            }
+            drop(turn);
         }
         let Some(mut account) = account else { return refuse(answer::WRONG_PASSWORD) };
-        let hash = account.password.clone();
-        if !tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash)).await?.unwrap_or(false) {
-            return refuse(answer::WRONG_PASSWORD);
-        }
         if future(&account.banned_until) {
             return refuse(answer::BANNED);
         }

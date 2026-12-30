@@ -1236,6 +1236,11 @@ impl World {
         self.leaving.len()
     }
 
+    /// Gives up on having those saves confirmed.
+    pub fn rescue_saves(&mut self) {
+        self.orders.extend(std::mem::take(&mut self.leaving).into_iter().map(|(name, leaving)| Order::Rescue { name, save: leaving.save }));
+    }
+
     /// Replaces what the configs and scripts say, after the content was built again.
     pub fn reload(&mut self, types: Arc<Types>, scripts: Arc<Scripts>, clear_shops: bool) {
         self.scripts = scripts;

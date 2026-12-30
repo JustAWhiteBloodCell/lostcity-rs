@@ -26,8 +26,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::Sender,
     },
+    time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::{sync::{mpsc, oneshot}, time::timeout};
 
 /// Where accounts are kept.
 enum Accounts {
@@ -65,6 +66,9 @@ pub enum Verdict {
     No(i64, Value),
     Yes { save: Vec<u8>, staff: i32, members: bool, messages: i32, muted_until: Option<i64> },
 }
+
+/// How long somebody waits to hear whether they can play.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Developers can do everything, and everybody is one in a world that is no live one.
 const DEVELOPER: i32 = 4;
@@ -116,7 +120,7 @@ impl Clerk {
                 return Ok(Verdict::Yes { save, staff: if developer { DEVELOPER } else { 0 }, members: config.members, messages: 0, muted_until: None });
             }
         };
-        let reply = link.ask(json!({
+        let asked = link.ask(json!({
             "type": "player_login",
             "nodeId": config.node,
             "nodeTime": now(),
@@ -129,8 +133,18 @@ impl Clerk {
             "password": password,
             "reconnecting": reconnecting,
             "hasSave": is_here,
-        }));
-        let reply = reply.await?;
+        }), 6 * PATIENCE);
+        let (sender, reply) = oneshot::channel();
+        let (link, leave) = (link.clone(), json!({"type": "player_force_logout", "profile": config.profile, "username": name}));
+        tokio::spawn(async move {
+            let reply = asked.await;
+            let is_new = reply.as_ref().is_ok_and(|r| matches!(r["response"].as_i64(), Some(answer::OK | answer::NEW)));
+            // If nobody waits for this any more, they are not in the game, whatever the login server now thinks.
+            if sender.send(reply).is_err() && is_new {
+                link.send(leave);
+            }
+        });
+        let reply = timeout(PATIENCE, reply).await.map_err(|_| "the login server does not answer")???;
         let response = reply.int("response")?;
         if !matches!(response, answer::OK | answer::BACK | answer::NEW) {
             return Ok(Verdict::No(response, reply));
@@ -175,6 +189,7 @@ impl Clerk {
                         }
                         wealth.push(event);
                     }
+                    Order::Rescue { name, save } => Saves::new(&self.home.engine).rescue(&self.config.profile, &name, &save).await,
                     Order::Reload { clear_shops } => self.clone().reload(clear_shops),
                     order @ (Order::Autosave { .. } | Order::Logout { .. }) if matches!(self.accounts, Accounts::Files(_)) => {
                         let _ = to_files.send(order);
@@ -257,7 +272,7 @@ impl Clerk {
                     "profile": config.profile,
                     "username": name,
                     "save": BASE64.encode(save),
-                }));
+                }), PATIENCE);
                 let world = self.world.clone();
                 tokio::spawn(async move {
                     let saved = answer.await.is_ok_and(|a| a["response"] == 0);
@@ -317,7 +332,7 @@ impl Clerk {
                 }
             }
             // These were taken care of before.
-            Order::Session { .. } | Order::Wealth(_) | Order::Reload { .. } => complain("logger", &"an order went astray"),
+            Order::Rescue { .. } | Order::Session { .. } | Order::Wealth(_) | Order::Reload { .. } => complain("logger", &"an order went astray"),
         }
     }
 }

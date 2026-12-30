@@ -112,7 +112,8 @@ async fn start(engine: &Path, options: Options, tasks: &mut Tasks) -> Result<imp
     let config = Arc::new(config);
 
     if let Some((db, listeners)) = private {
-        let servers = services(config.clone(), db, Saves::in_memory(), listeners);
+        // Nobody can steal these passwords, so checking them need not be hard.
+        let servers = services(config.clone(), db, Saves::in_memory(), 4, listeners);
         tasks.add("servers", async move {
             servers.await;
             Ok(())
