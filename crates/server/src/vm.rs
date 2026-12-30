@@ -165,9 +165,9 @@ impl<C> State<C> {
             Val::Str(s) => self.push_str(s),
         }
     }
-    /// Arguments of the types that the letters stand for.
+    /// Arguments of the types that the letters stand for. Some of these are not ASCII.
     pub fn args(&mut self, kinds: &str) -> Vec<Val> {
-        let mut out: Vec<Val> = kinds.bytes().rev().map(|k| if k == kind::STRING { Val::Str(self.str()) } else { Val::Int(self.int()) }).collect();
+        let mut out: Vec<Val> = kinds.chars().rev().map(|k| if k == kind::STRING as char { Val::Str(self.str()) } else { Val::Int(self.int()) }).collect();
         out.reverse();
         out
     }
