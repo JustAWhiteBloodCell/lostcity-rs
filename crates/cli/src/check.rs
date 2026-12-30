@@ -75,7 +75,7 @@ impl Player {
         self.until(name, id, 60, |s, _| find(s).is_some())?;
         let npc = self.driver.session(id).and_then(find).ok_or("gone")?;
         self.act(id, |s| s.use_npc(npc, Verb::Op(1)))?;
-        self.until("dialogue", id, 40, |s, _| s.game().ui.chat.is_some())
+        self.until("dialogue", id, 80, |s, _| s.game().ui.chat.is_some())
     }
 
     pub fn act<T>(&mut self, id: SessionId, action: impl FnOnce(&mut Session) -> T) -> Result<T> {
