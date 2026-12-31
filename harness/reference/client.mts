@@ -147,11 +147,18 @@ if (name === '-') {
 await client.login(name, 'harness', false);
 await until('login', 15, () => client.ingame && client.sceneState === 2 && client.localPlayer?.name);
 
+// Against bots, the original slowly moves these around. Here they stay where the step `drift` puts them.
+let drift = [0, 0, 0, 0, 0];
+const hold = () => ['macroCameraX', 'macroCameraZ', 'macroCameraAngle', 'macroMinimapAngle', 'macroMinimapZoom'].forEach((k, i) => (client[k] = drift[i]));
 for (const step of steps) {
     const [verb, ...words] = step.split(' ');
     const rest = words.join(' ');
+    hold();
     if (verb === 'wait') await sleep(600 * Number(rest));
-    else if (verb === 'tab') {
+    else if (verb === 'drift') {
+        drift = words.map(Number);
+        hold();
+    } else if (verb === 'tab') {
         client.activeIcon = Number(rest);
         client.redrawSide = client.redrawIcons = true;
     } else if (verb === 'close') client.closeModal();
@@ -177,9 +184,7 @@ for (const step of steps) {
             await sleep(100);
         }
     } else if (verb === 'shot') {
-        // Against bots, the original slowly drifts these around.
-        for (const k of ['macroCameraX', 'macroCameraZ', 'macroCameraAngle', 'macroMinimapAngle', 'macroMinimapZoom']) client[k] = 0;
-        [client.orbitCameraX, client.orbitCameraZ] = [client.localPlayer.x, client.localPlayer.z];
+        [client.orbitCameraX, client.orbitCameraZ] = [client.localPlayer.x + drift[0], client.localPlayer.z + drift[1]];
         client.redrawFrame = true;
         await sleep(100);
         const pixels = Uint32Array.from(screen, p => ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff));

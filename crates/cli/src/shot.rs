@@ -56,6 +56,7 @@ impl Studio {
         let (art, models) = art::load(world, files, driver.assets(), |_, _| {})?;
         let mut view = View::new(art, models.clone());
         view.set_random(|| 0.5);
+        view.hold_still([0; 5]);
         Ok(Studio { view, models, service })
     }
 
@@ -171,6 +172,7 @@ pub fn run(world: &World, files: &Files, connect: impl Fn() -> Result<Driver>, n
                 p.act(id, |s| rest.chars().chain(['\n']).for_each(|c| studio.view.type_char(s, c)))?;
                 studio.settle(&mut p, id)?;
             }
+            "drift" => studio.view.hold_still(numbers(rest)?.try_into().map_err(|_| "drift EAST NORTH YAW ANGLE SIZE")?),
             "shot" => {
                 let session = p.driver.session_mut(id).ok_or("no session")?;
                 studio.draw(&assets, |v| {

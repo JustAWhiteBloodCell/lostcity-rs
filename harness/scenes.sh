@@ -19,7 +19,9 @@ scenes[social]='do tele 0,52,60,10,56|wait 3|menu 50 485|move 60 460|shot modes|
 # Walking by clicking on the ground and on the map.
 scenes[walk]='do tele 0,52,60,20,20|wait 14|shot before|click 300 260|shot cross|wait 5|shot walked|click 648 50|wait 1|shot flag|wait 14|shot mapped|menu 300 200|shot menu|move 5 5|wait 1|shot closed'
 # Places where little moves. The camera takes a while to settle after a change of height.
-scenes[places]='do tele 0,50,53,20,20|wait 4|shot varrock|do tele 0,52,60,20,20|wait 4|shot wild|do tele 0,46,52,30,30|wait 4|shot falador|do tele 1,50,50,8,20|wait 14|shot upstairs|do tele 0,50,50,20,20|wait 14|shot lumbridge'
+scenes[places]='do tele 0,50,53,20,20|wait 4|shot varrock|do tele 0,52,60,20,20|wait 4|shot wild|do tele 0,46,52,30,30|wait 14|shot falador|do tele 1,50,50,8,20|wait 14|shot upstairs|do tele 0,50,50,20,20|wait 14|shot lumbridge'
+# The camera and the map away from where they belong, as they drift in the original.
+scenes[drift]='do tele 0,50,50,20,20|wait 14|drift 50 -55 40 60 10|wait 14|shot far|drift -50 55 -40 -60 -20|wait 14|shot near|click 660 60|wait 8|shot walked'
 # Damage, health, overheads and a shop full of things.
 scenes[fight]='do tele 0,52,60,40,40|wait 4|do hit 1|wait 1|shot hit|do npcadd cow|wait 2|move 256 200|shot cow|do openmain bank_main|wait 2|move 300 200|shot bank|menu 300 200|shot bankmenu|move 5 5|close|wait 1|shot closed'
 # How new characters look. Only their first login shows this, so it takes new ones every time.

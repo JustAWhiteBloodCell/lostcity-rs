@@ -6,7 +6,7 @@ use crate::{
     panels, special,
 };
 use lc_cache::interface::{Button as ButtonKind, Kind};
-use lc_client::{Design, Session, Verb};
+use lc_client::{Design, Hands, MapClick, Session, Verb};
 use lc_render::{cos, sin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,10 +92,21 @@ impl View {
         }
     }
 
+    /// Tells the server what the mouse, the camera and the focus do. Call this every cycle for somebody who plays by hand.
+    pub fn watch(&self, session: &mut Session, focused: bool) {
+        session.watch(self.hands(None, focused));
+    }
+
+    fn hands(&self, click: Option<bool>, focused: bool) -> Hands {
+        let camera = &self.stage.camera;
+        Hands { mouse: self.local.mouse, click, turning: (camera.steer != Default::default()).then_some((camera.pitch, camera.yaw)), focused }
+    }
+
     /// A mouse button went down. The choices are those that the last frame showed.
     pub fn mouse_down(&mut self, session: &mut Session, button: Button) {
         self.touched = true;
         self.held = button == Button::Left;
+        session.watch(self.hands(Some(button == Button::Right), true));
         let at = self.local.mouse;
         if button == Button::Left && session.game().ui.tutorial_message.is_some() {
             session.dismiss_tutorial_message();
@@ -201,10 +212,12 @@ impl View {
             return;
         }
         let (x, y, yaw) = (x - 73, y - 75, self.stage.camera.yaw);
-        let (sin, cos) = (sin(yaw), cos(yaw));
+        let (angle, zoom) = self.stage.camera.drift.unwrap_or_default().map();
+        let turned = (yaw + angle) & 0x7ff;
+        let (sin, cos) = ((sin(turned) * (zoom + 256)) >> 8, (cos(turned) * (zoom + 256)) >> 8);
         let (dx, dy) = ((y * sin + x * cos) >> 11, (y * cos - x * sin) >> 11);
         let (px, pz) = game.me.entity.motion().fine;
-        session.walk_to((px + dx) >> 7, (pz - dy) >> 7, self.control);
+        session.walk_by_map((px + dx) >> 7, (pz - dy) >> 7, self.control, &MapClick { at: (x, y), yaw, angle, zoom });
     }
 
     fn mode_click(&mut self, session: &mut Session, (x, y): (i32, i32)) {
@@ -394,7 +407,9 @@ impl View {
             if enter && !self.local.typed.is_empty() {
                 let mut text = std::mem::take(&mut self.local.typed);
                 if let Some(command) = text.strip_prefix("::") {
-                    session.command(command);
+                    if !self.debug.command(session, command) {
+                        session.command(command);
+                    }
                 } else {
                     let colour = style(&mut text, &COLOURS).unwrap_or(0);
                     let effect = style(&mut text, &EFFECTS).map_or(0, |e| e + 1);

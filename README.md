@@ -71,6 +71,19 @@ lc --host world.example.com --web 80 --game 43594 play
 
 To turn off the sound, add `--mute`.
 
+As in the original, the client reports your mouse, camera and window focus to the world, which records them if you are
+reported for cheating. Bots have none of these and send nothing.
+
+You can type these commands into the chat:
+
+| Command | What it does |
+| --- | --- |
+| `::fpson`, `::fpsoff` | Shows or hides the frame rate and memory use |
+| `::fps 20` | Limits the frame rate, up to 50 |
+| `::lag` | Prints timing details to the terminal. Admins only |
+| `::clientdrop` | Drops the connection to test reconnecting. Admins only |
+| `::prefetchmusic` | Downloads all music. Admins only |
+
 ## Run a world
 
 To keep accounts and saves, leave out `--ephemeral`:
@@ -125,9 +138,10 @@ To run bots for many users in one process, see [Hosting](docs/host.md).
 
 - **The content compiler.** Quests, shops and skills are RuneScript, which our server runs but can't compile. You
   need Node.js and LostCity's build whenever you change the content.
-- **Input tracking.** Our client doesn't report mouse, camera and focus activity, which the original does to detect
-  bots. It also leaves out the original's random camera drift.
-- **The original client's debug commands**, such as `::fps`.
+- **The idle timer.** The original logs you out after 90 seconds without input. Ours doesn't, so that characters you
+  aren't playing stay in the game.
+- **Checks against modified clients.** The original sends counters that show whether its code was changed. Ours doesn't.
+  LostCity's server ignores them.
 
 ## Contributing
 

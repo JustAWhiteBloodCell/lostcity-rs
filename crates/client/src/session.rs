@@ -1,6 +1,7 @@
 use crate::{
     Event, Game, LoginError, ProtocolError,
     prot::{REVISION, SIZES, client},
+    tracker::Tracker,
     watched::Watched,
 };
 use lc_cache::{Assets, SceneLookup};
@@ -113,6 +114,9 @@ pub struct Session {
     pub(crate) now: i64,
     pub(crate) game: Watched<Game>,
     traffic: Traffic,
+    /// Whether the server wants to know how the mouse moves, and what has been told of someone who has one.
+    pub(crate) mouse_wanted: bool,
+    pub(crate) tracker: Option<Box<Tracker>>,
 }
 
 fn random_u32() -> u32 {
@@ -141,6 +145,8 @@ impl Session {
             events: VecDeque::new(),
             now: 0,
             traffic: Traffic::default(),
+            mouse_wanted: false,
+            tracker: None,
         };
         session.greet();
         session
@@ -304,7 +310,9 @@ impl Session {
                 Some(1)
             }
             Stage::Welcome => {
-                self.game.staff_level = *data.first_chunk::<2>()?.first()?;
+                let [staff, tracked] = *data.first_chunk::<2>()?;
+                self.game.staff_level = staff;
+                (self.mouse_wanted, self.tracker) = (tracked == 1, None);
                 self.enter(now_ms);
                 Some(2)
             }

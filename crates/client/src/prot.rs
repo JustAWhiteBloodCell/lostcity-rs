@@ -83,6 +83,11 @@ pub mod server {
 pub mod client {
     // Input telemetry and the anti-cheat counters are not implemented, so they are not listed.
     pub const NO_TIMEOUT: u8 = 181;
+    pub const EVENT_MOUSE_CLICK: u8 = 224;
+    pub const EVENT_MOUSE_MOVE: u8 = 229;
+    pub const EVENT_APPLET_FOCUS: u8 = 149;
+    pub const EVENT_CAMERA_POSITION: u8 = 193;
+    pub const MOVE_MINIMAPCLICK: u8 = 236;
     pub const OPOBJ1: u8 = 97;
     pub const OPOBJ2: u8 = 4;
     pub const OPOBJ3: u8 = 110;

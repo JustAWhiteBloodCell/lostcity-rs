@@ -181,7 +181,7 @@ impl Stage {
         let game = session.game();
         self.populate(&world, session, elapsed);
         for _ in 0..elapsed {
-            self.camera.step(game, &world.relief);
+            self.camera.step(game, &world.relief, tools.random);
         }
         let (eye, top_level) = self.camera.eye(game, &world.relief, tools.random);
         self.eye = eye;

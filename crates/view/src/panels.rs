@@ -201,6 +201,7 @@ fn radians(angle: i32) -> f64 {
 struct Dots<'a> {
     canvas: &'a mut Canvas,
     art: &'a Art,
+    /// Sine and cosine, smaller for a larger map.
     turn: (i32, i32),
 }
 
@@ -241,8 +242,9 @@ impl Dots<'_> {
 
 #[allow(clippy::too_many_arguments)]
 /// Draws the minimap. `image` is the map of the build area, with icons at the tiles in `functions`.
-pub(crate) fn minimap(canvas: &mut Canvas, art: &Art, game: &Game, config: &lc_cache::config::Configs, cycle: i64, yaw: i32, image: &Sprite, functions: &[(u8, u8, u8)]) {
+pub(crate) fn minimap(canvas: &mut Canvas, art: &Art, game: &Game, config: &lc_cache::config::Configs, cycle: i64, yaw: i32, (angle, zoom): (i32, i32), image: &Sprite, functions: &[(u8, u8, u8)]) {
     let compass = |canvas: &mut Canvas| art.compass.draw_rotated(canvas, [0, 0, 33, 33], (25, 25), radians(yaw), 256, Some(&art.compass_rows));
+    let turned = (yaw + angle) & 0x7ff;
     canvas.clear();
     art.map_back.draw(canvas, 0, 0);
     if game.minimap_state == 2 {
@@ -253,10 +255,10 @@ pub(crate) fn minimap(canvas: &mut Canvas, art: &Art, game: &Game, config: &lc_c
     let (bx, bz) = game.base;
     let (mx, mz) = ((px - bx * 128) / 32, (pz - bz * 128) / 32);
     let rows = Some(&art.map_rows[..]);
-    image.draw_rotated(canvas, [25, 5, 146, 151], (mx + MAP_MARGIN, 464 - mz), radians(yaw & 0x7ff), 256, rows);
+    image.draw_rotated(canvas, [25, 5, 146, 151], (mx + MAP_MARGIN, 464 - mz), radians(turned), zoom + 256, rows);
     compass(canvas);
 
-    let mut dots = Dots { canvas, art, turn: (sin(yaw), cos(yaw)) };
+    let mut dots = Dots { canvas, art, turn: (sin(turned) * 256 / (zoom + 256), cos(turned) * 256 / (zoom + 256)) };
     let tile = |x: i32, z: i32| (x * 4 + 2 - mx, z * 4 + 2 - mz);
     let fine = |(x, z): (i32, i32)| ((x - bx * 128) / 32 - mx, (z - bz * 128) / 32 - mz);
     for &(function, x, z) in functions {

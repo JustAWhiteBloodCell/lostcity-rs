@@ -3,10 +3,10 @@
 
 use crate::{Result, account, art};
 use lc_cache::{Archive, Assets, unpack_file};
-use lc_client::{CYCLE_MS, Credentials, Failure, Options, Session, Status};
+use lc_client::{CYCLE_MS, Credentials, Failure, Hands, Options, Session, Status};
 use lc_net::{Driver, Files, Link, OnDemand, Policy, SessionId, World, load_assets, load_checksums};
 use lc_render::RenderAssets;
-use lc_view::{Art, Button, Form, HEIGHT, Key, Title, View, WIDTH, noise, starting};
+use lc_view::{Art, Button, Form, HEIGHT, Key, Request, Title, View, WIDTH, noise, starting};
 use softbuffer::{Context, Surface};
 #[cfg(feature = "sound")]
 use {crate::sound::Sound, lc_sound::Ear};
@@ -82,6 +82,14 @@ fn load_models(assets: &Assets, mut service: OnDemand, models: &RenderAssets, wa
             eprintln!("models: {e}");
             thread::sleep(Duration::from_secs(1));
         }
+    }
+}
+
+/// Downloads all music, so that it is there when it is to play.
+fn load_all_music(assets: &Assets, mut service: OnDemand) {
+    let files: Vec<_> = (0..assets.index.count(Archive::Midi) as u16).map(|id| (Archive::Midi, id)).collect();
+    if let Err(e) = service.fetch(&assets.index, &files, |_, _, _| {}) {
+        eprintln!("music: {e}");
     }
 }
 
@@ -199,7 +207,12 @@ struct App {
     lost: bool,
     started: Instant,
     presented: Instant,
+    /// The next cycle, and the next frame.
     next: Instant,
+    frame: Instant,
+    /// Whether the window has the keyboard, and when we last looked at how much memory we take.
+    focused: bool,
+    measured: Instant,
     result: Result,
 }
 
@@ -220,6 +233,8 @@ impl App {
         }
         self.shown = index;
         self.lost = true;
+        let (x, y) = self.mouse;
+        self.with(|view, _| view.mouse_move(x, y));
         self.tune();
     }
 
@@ -276,6 +291,39 @@ impl App {
         let id = if patient { game.driver.add(credentials, Options::default()) } else { game.driver.login(credentials, Options::default()) };
         game.driver.animate(id, shown);
         seat.id = Some(id);
+    }
+
+    /// Tells the servers what the player does. Only one seat at a time has their attention.
+    fn report(&mut self) {
+        let Some(game) = &mut self.game else { return };
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            let focused = i == self.shown && self.focused;
+            let Some(session) = seat.id.and_then(|id| game.driver.session_mut(id)) else { continue };
+            match &seat.view {
+                Some(view) => view.watch(session, focused),
+                None => session.watch(Hands { mouse: (-1, -1), focused, ..Hands::default() }),
+            }
+        }
+    }
+
+    /// Does what debug commands ask for.
+    fn serve(&mut self) {
+        let (Some(game), seat) = (&mut self.game, &mut self.seats[self.shown]) else { return };
+        let (Some(view), Some(id)) = (&mut seat.view, seat.id) else { return };
+        match view.take_request() {
+            Some(Request::Drop) => game.driver.disconnect(id),
+            Some(Request::Music) => {
+                let (assets, service) = (game.driver.assets().clone(), OnDemand::new(game.source.0.clone(), game.source.1.clone()));
+                if let Err(e) = thread::Builder::new().name("music".into()).spawn(move || load_all_music(&assets, service)) {
+                    eprintln!("music: {e}");
+                }
+            }
+            None => {}
+        }
+        if view.shows_rate() && self.measured.elapsed() > Duration::from_secs(1) {
+            self.measured = Instant::now();
+            view.set_memory(crate::swarm::usage().0);
+        }
     }
 
     fn title(&self) -> String {
@@ -490,7 +538,16 @@ impl ApplicationHandler for App {
                 self.lost = true;
             }
             WindowEvent::Occluded(hidden) => self.hidden = hidden,
-            WindowEvent::Focused(false) => self.release(),
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                if !focused {
+                    self.release();
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.mouse = (-1, -1);
+                self.with(|view, _| view.mouse_move(-1, -1));
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(fit) = self.screen.as_ref().map(|s| s.fit) {
                     let (x, y) = fit.point(position.x, position.y);
@@ -538,7 +595,12 @@ impl ApplicationHandler for App {
         if now >= self.next {
             // Never tries to make up for frames that were missed.
             self.next = (self.next + FRAME).max(now);
-            if let (Some(screen), false) = (&self.screen, self.hidden) {
+            self.report();
+            self.serve();
+            let rate = self.seats[self.shown].view.as_ref().map_or(50, View::rate);
+            if let (Some(screen), false, true) = (&self.screen, self.hidden, now >= self.frame) {
+                // At full speed there is a frame in every cycle.
+                self.frame = if rate >= 50 { now } else { (self.frame + Duration::from_secs(1) / rate).max(now) };
                 self.due = true;
                 screen.window.request_redraw();
             }
@@ -625,6 +687,9 @@ pub fn run(world: &World, files: &Files, names: &[&str], mute: bool) -> Result {
         started,
         presented: started,
         next: started,
+        frame: started,
+        focused: true,
+        measured: started,
         result: Ok(()),
     };
     EventLoop::new()?.run_app(&mut app)?;

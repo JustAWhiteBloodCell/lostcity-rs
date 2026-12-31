@@ -42,6 +42,17 @@ pub struct Design {
     pub colours: [u8; 5],
 }
 
+/// What the original says about a click on the map, besides where to go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MapClick {
+    /// Pixels right of and below the middle of the map.
+    pub at: (i32, i32),
+    /// Where the camera looks, how far the map is turned from that, and how much larger it is in 256ths.
+    pub yaw: i32,
+    pub angle: i32,
+    pub zoom: i32,
+}
+
 impl Session {
     /// The first available part of each kind, which is what the design screen starts with.
     pub fn default_design(&self, female: bool) -> Design {
@@ -74,24 +85,44 @@ impl Session {
 
     /// Walks to a world tile, or next to it if it is blocked. Returns whether there is a way.
     pub fn walk_to(&mut self, x: i32, z: i32, run: bool) -> bool {
-        self.walk(MOVE_GAMECLICK, (x, z), Goal::Tile, true, run)
+        self.walk(MOVE_GAMECLICK, (x, z), Goal::Tile, true, run).is_some()
     }
 
-    fn walk(&mut self, opcode: u8, (x, z): (i32, i32), goal: Goal, nearest: bool, run: bool) -> bool {
+    /// Like [`Session::walk_to`], for a click on the map, of which the original says more.
+    pub fn walk_by_map(&mut self, x: i32, z: i32, run: bool, click: &MapClick) -> bool {
+        let Some(end) = self.walk(MOVE_MINIMAPCLICK, (x, z), Goal::Tile, true, run) else { return false };
+        let (px, pz) = self.game.me.entity.motion().fine;
+        let (bx, bz) = self.game.base;
+        let out = &mut self.out;
+        out.p1(click.at.0);
+        out.p1(click.at.1);
+        out.p2(click.yaw);
+        out.p1(57);
+        out.p1(click.angle);
+        out.p1(click.zoom);
+        out.p1(89);
+        out.p2(px - bx * 128);
+        out.p2(pz - bz * 128);
+        out.p1((end != (x, z)) as i32);
+        out.p1(63);
+        true
+    }
+
+    fn walk(&mut self, opcode: u8, (x, z): (i32, i32), goal: Goal, nearest: bool, run: bool) -> Option<(i32, i32)> {
         let g = &*self.game;
-        if g.scene.is_none() {
-            return false;
-        }
+        g.scene.as_ref()?;
         let (bx, bz) = g.base;
         let (px, pz) = g.me.entity.tile();
         let map = &g.collision[g.level as usize & 3];
-        let Some(route) = find_route(map, (px - bx, pz - bz), (x - bx, z - bz), goal, nearest) else { return false };
+        let route = find_route(map, (px - bx, pz - bz), (x - bx, z - bz), goal, nearest)?;
+        let goal = *route.last()?;
         let (sx, sz) = route[0];
         let corners = &route[1..route.len().min(25)];
         let end = route[route.len().min(25) - 1];
         self.game.destination = Some((end.0 as i32 + bx, end.1 as i32 + bz));
         self.out.op(opcode);
-        self.out.p1(corners.len() as i32 * 2 + 5);
+        // What a click on the map adds is part of the packet.
+        self.out.p1(corners.len() as i32 * 2 + 5 + if opcode == MOVE_MINIMAPCLICK { 14 } else { 0 });
         self.out.p1(run as i32);
         self.out.p2(sx as i32 + bx);
         self.out.p2(sz as i32 + bz);
@@ -99,11 +130,11 @@ impl Session {
             self.out.p1(cx as i32 - sx as i32);
             self.out.p1(cz as i32 - sz as i32);
         }
-        true
+        Some((goal.0 as i32 + bx, goal.1 as i32 + bz))
     }
 
     fn approach(&mut self, tile: (i32, i32), goal: Goal) -> bool {
-        self.walk(MOVE_OPCLICK, tile, goal, false, self.hurry)
+        self.walk(MOVE_OPCLICK, tile, goal, false, self.hurry).is_some()
     }
 
     /// Writes an interaction: opcode, what it is with, and what is used on it.

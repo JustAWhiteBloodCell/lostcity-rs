@@ -2,6 +2,7 @@
 
 mod art;
 mod camera;
+mod debug;
 mod icons;
 mod input;
 mod interface;
@@ -15,6 +16,7 @@ mod title;
 mod view;
 
 pub use art::{Art, Missing};
+pub use debug::Request;
 pub use input::{Button, Key};
 pub use panels::setting;
 pub use title::{Form, Title, starting};

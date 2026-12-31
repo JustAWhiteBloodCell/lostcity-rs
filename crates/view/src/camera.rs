@@ -56,7 +56,72 @@ pub(crate) struct Steer {
     pub pitch: i32,
 }
 
+/// A value that wanders between two bounds, a step at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Wander {
+    at: i32,
+    step: i32,
+}
+
+/// How far the original moves the camera and the map from where they belong. It does so to upset programs that
+/// expect everything at the same place of the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Drift {
+    /// East, north, yaw, and then angle and size of the map.
+    parts: [Wander; 5],
+    cycle: i32,
+    /// Stays as it is.
+    held: bool,
+}
+
+/// Lowest and highest value and size of a step for each part.
+const DRIFTS: [(i32, i32, i32); 5] = [(-50, 50, 2), (-55, 55, 2), (-40, 40, 1), (-60, 60, 2), (-20, 10, 1)];
+/// Cycles between two steps.
+const DRIFT_CYCLES: i32 = 500;
+
+impl Drift {
+    fn new(random: &mut dyn FnMut() -> f64) -> Self {
+        Drift { parts: DRIFTS.map(|(low, high, step)| Wander { at: (random() * (high - low) as f64) as i32 + low, step }), cycle: 0, held: false }
+    }
+
+    pub fn hold(parts: [i32; 5]) -> Self {
+        Drift { parts: parts.map(|at| Wander { at, step: 0 }), cycle: 0, held: true }
+    }
+
+    fn step(&mut self, random: &mut dyn FnMut() -> f64) {
+        if self.held {
+            return;
+        }
+        self.cycle += 1;
+        if self.cycle <= DRIFT_CYCLES {
+            return;
+        }
+        self.cycle = 0;
+        // The camera and the map each throw their own dice, with one bit for each part.
+        let bits = (random() * 8.0) as u32 | ((random() * 8.0) as u32) << 3;
+        for (i, (part, (low, high, step))) in self.parts.iter_mut().zip(DRIFTS).enumerate() {
+            part.at += part.step * (bits >> i & 1) as i32;
+            if part.at < low {
+                part.step = step;
+            } else if part.at > high {
+                part.step = -step;
+            }
+        }
+    }
+
+    fn at(&self, part: usize) -> i32 {
+        self.parts[part].at
+    }
+
+    /// How far the map is turned from the camera, and how much larger it is in 256ths.
+    pub fn map(&self) -> (i32, i32) {
+        (self.at(3), self.at(4))
+    }
+}
+
 pub(crate) struct Camera {
+    /// Not there before the first cycle, which also turns the camera a little.
+    pub drift: Option<Drift>,
     /// What it orbits, in 128ths of a world tile. Trails behind the player.
     focus: (i32, i32),
     pub yaw: i32,
@@ -76,6 +141,7 @@ pub(crate) struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         Camera {
+            drift: None,
             focus: (0, 0),
             yaw: 0,
             pitch: 128,
@@ -107,8 +173,20 @@ fn aim(t: &CameraTarget, level: u8, relief: &Relief) -> [i32; 3] {
 }
 
 impl Camera {
+    /// Sets the drift, and goes there at once.
+    pub fn hold(&mut self, drift: Drift) {
+        (self.drift, self.focus) = (Some(drift), (0, 0));
+    }
+
     /// Lets one cycle pass.
-    pub fn step(&mut self, game: &Game, relief: &Relief) {
+    pub fn step(&mut self, game: &Game, relief: &Relief, random: &mut dyn FnMut() -> f64) {
+        match &mut self.drift {
+            Some(drift) => drift.step(random),
+            None => {
+                self.drift = Some(Drift::new(random));
+                self.yaw = ((random() * 20.0) as i32 - 10) & 0x7ff;
+            }
+        }
         // The build area may have moved.
         let (bx, bz) = game.base;
         self.eye.at[0] += (self.base.0 - bx) * 128;
@@ -130,6 +208,8 @@ impl Camera {
 
     fn follow(&mut self, game: &Game, relief: &Relief) {
         let (x, z) = game.me.entity.motion().fine;
+        let drift = self.drift.unwrap_or_default();
+        let (x, z) = (x + drift.at(0), z + drift.at(1));
         let trail = |from: i32, to: i32| from + (to - from) / 16;
         self.focus = if (self.focus.0 - x).abs() > 500 || (self.focus.1 - z).abs() > 500 { (x, z) } else { (trail(self.focus.0, x), trail(self.focus.1, z)) };
 
@@ -197,7 +277,7 @@ impl Camera {
             }
             let ground = relief.height_at(me.0, me.1, game.level);
             let focus = [self.focus.0 - bx * 128, ground - 50, self.focus.1 - bz * 128];
-            self.eye = Eye::orbit(pitch, self.yaw, focus, pitch * 3 + 600);
+            self.eye = Eye::orbit(pitch, (self.yaw + self.drift.unwrap_or_default().at(2)) & 0x7ff, focus, pitch * 3 + 600);
             top_level(relief, game.level, &self.eye, me)
         };
         let mut eye = self.eye;
@@ -252,7 +332,26 @@ fn top_level(relief: &Relief, level: u8, eye: &Eye, me: (i32, i32)) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Eye, approach};
+    use super::{DRIFTS, Drift, Eye, approach};
+
+    #[test]
+    fn drifts_within_bounds() {
+        let mut random = crate::noise();
+        let mut drift = Drift::new(&mut random);
+        let mut seen = [(0, 0); 5];
+        for _ in 0..501 * 2000 {
+            drift.step(&mut random);
+            for (i, (low, high)) in seen.iter_mut().enumerate() {
+                (*low, *high) = ((*low).min(drift.at(i)), (*high).max(drift.at(i)));
+            }
+        }
+        for ((low, high), (least, most, step)) in seen.into_iter().zip(DRIFTS) {
+            assert!((least - step..=least).contains(&low) && (most..=most + step).contains(&high), "{low} {high}");
+        }
+        let mut held = Drift::hold([1, 2, 3, 4, 5]);
+        (0..2000).for_each(|_| held.step(&mut || 0.99));
+        assert_eq!((held.map(), held.at(0)), ((4, 5), 1));
+    }
 
     #[test]
     fn looks_at_the_target() {

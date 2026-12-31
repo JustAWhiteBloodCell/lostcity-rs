@@ -1,5 +1,7 @@
 use crate::{
     Art, Local,
+    camera::Drift,
+    debug::{Debug, Request},
     icons::Models,
     interface::{self, Painter},
     local::{Area, Cross, Slot},
@@ -69,6 +71,7 @@ pub struct View {
     pub(crate) touched: bool,
     /// Whether the last frame differs from the one before it.
     changed: bool,
+    pub(crate) debug: Debug,
 }
 
 /// What everything around the scene depends on, besides input and things that move by themselves.
@@ -86,6 +89,7 @@ struct Panels {
 struct Mapped {
     panels: Panels,
     yaw: i32,
+    drift: (i32, i32),
     places: u64,
 }
 
@@ -160,6 +164,32 @@ impl View {
         self.random = Box::new(random);
     }
 
+    /// Keeps the camera and the map at a fixed distance from where they belong, instead of letting them drift: 128ths
+    /// of a tile east and north, yaw, and then the angle of the map and its size, in 256ths.
+    pub fn hold_still(&mut self, drift: [i32; 5]) {
+        self.stage.camera.hold(Drift::hold(drift));
+    }
+
+    /// Frames to draw per second at most, as chosen with `::fps`.
+    pub fn rate(&self) -> u32 {
+        self.debug.rate
+    }
+
+    /// Whether to show the frame rate, and the memory along with it if [`View::set_memory`] tells.
+    pub fn shows_rate(&self) -> bool {
+        self.debug.shown
+    }
+
+    /// How much memory the process takes, in KiB.
+    pub fn set_memory(&mut self, kib: i64) {
+        self.debug.memory = Some(kib);
+    }
+
+    /// What a debug command asked for that is not for the view to do.
+    pub fn take_request(&mut self) -> Option<Request> {
+        self.debug.request.take()
+    }
+
     pub fn new(art: Arc<Art>, assets: Arc<RenderAssets>) -> Self {
         let like = |s: &lc_render::IndexedSprite| Canvas::new(s.frame.full_width, s.frame.full_height);
         let panes = Panes {
@@ -198,6 +228,7 @@ impl View {
             mapped: None,
             touched: false,
             changed: true,
+            debug: Debug::default(),
             art,
         }
     }
@@ -211,6 +242,7 @@ impl View {
     pub fn draw(&mut self, session: &mut Session) -> &[u32] {
         let assets = session.assets().clone();
         let cycle = session.cycle();
+        self.debug.count();
         let elapsed = (cycle - self.drawn).clamp(0, 500) as i32;
         self.drawn = cycle;
         self.models.set_palette(self.art.palette(panels::setting(session.game(), &assets, 1)));
@@ -258,7 +290,7 @@ impl View {
         self.scroll(session, &bars, elapsed);
         let (revision, now_busy) = (session.revision(), self.is_busy());
 
-        let art = &*self.art;
+        let (art, debug) = (&*self.art, &self.debug);
         let mut on = Self::brush(art, &self.local, session, elapsed);
         let menu_in = |area: Area| self.local.menu.as_ref().filter(|m| m.area == area);
         if ready {
@@ -269,6 +301,7 @@ impl View {
                     (None, Some(_)) => {}
                 }
                 overlays::status(p);
+                debug.draw(p);
             });
         }
         let panels = Panels { revision, models, flash: panels::blink(cycle), over: self.local.over };
@@ -297,11 +330,12 @@ impl View {
             }));
         }
         let game = session.game();
-        let mapped = Some(Mapped { panels: Panels { over: [None; 3], ..panels }, yaw: self.stage.camera.yaw, places: places(game) });
+        let drift = self.stage.camera.drift.unwrap_or_default().map();
+        let mapped = Some(Mapped { panels: Panels { over: [None; 3], ..panels }, yaw: self.stage.camera.yaw, drift, places: places(game) });
         let moved = self.mapped != mapped;
         if moved {
             self.mapped = mapped;
-            panels::minimap(&mut self.panes.map, art, game, &assets.config, cycle, self.stage.camera.yaw, &self.stage.map, &self.stage.symbols);
+            panels::minimap(&mut self.panes.map, art, game, &assets.config, cycle, self.stage.camera.yaw, drift, &self.stage.map, &self.stage.symbols);
         }
         if stale {
             panels::tabs(&mut self.panes.top_tabs, art, game, cycle, false);
